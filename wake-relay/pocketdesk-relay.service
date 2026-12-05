@@ -1,0 +1,15 @@
+# Copy to /etc/systemd/system/, edit the paths/user, then:
+#   sudo systemctl enable --now pocketdesk-relay
+[Unit]
+Description=PocketDesk wake relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/remote-desktop/wake-relay
+ExecStart=/usr/bin/python3 /home/pi/remote-desktop/wake-relay/wake_relay.py --port 8766
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

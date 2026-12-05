@@ -1,0 +1,6 @@
+# Linux (X11): edit the path, copy to ~/.config/autostart/
+[Desktop Entry]
+Type=Application
+Name=PocketDesk
+Exec=python3 /home/YOU/remote-desktop/host/server.py
+X-GNOME-Autostart-enabled=true

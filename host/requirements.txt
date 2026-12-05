@@ -1,0 +1,8 @@
+aiohttp>=3.9
+mss>=9.0
+Pillow>=10.0
+pynput>=1.7.6
+# macOS only, enables the "Apps" (one window at a time) view:
+pyobjc-framework-Quartz; sys_platform == "darwin"
+# Windows only, needed for the optional unlock service (winservice.py):
+pywin32; sys_platform == "win32"

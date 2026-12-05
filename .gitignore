@@ -1,0 +1,8 @@
+# secrets / machine-specific
+host/config.json
+host/config.json.tmp
+wake-relay/relay_config.json
+*.log
+__pycache__/
+*.pyc
+.DS_Store

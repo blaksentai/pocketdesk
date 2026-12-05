@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- macOS: edit the paths, copy to ~/Library/LaunchAgents/, then
+     launchctl load ~/Library/LaunchAgents/com.pocketdesk.agent.plist -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.pocketdesk.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/Users/YOU/remote-desktop/host/server.py</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/YOU/remote-desktop/host</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict>
+</plist>

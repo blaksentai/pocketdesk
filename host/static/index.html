@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>PocketDesk</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="s/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="s/icon-192.png">
+<link rel="stylesheet" href="s/app.css">
+</head>
+<body>
+
+<!-- ============ LOGIN ============ -->
+<section id="login" class="screen center hidden">
+  <form id="loginForm" class="card">
+    <div class="brand"><img src="s/icon.svg" alt=""> PocketDesk</div>
+    <p class="muted">Enter the password you set on your computer.</p>
+    <!-- username field lets iCloud Keychain / Google Password Manager / 1Password save the login -->
+    <input id="username" name="username" type="text" autocomplete="username" value="PocketDesk" class="visually-hidden" tabindex="-1" aria-hidden="true">
+    <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Password" required>
+    <label class="check"><input id="stay" type="checkbox" checked> Stay signed in on this phone</label>
+    <button class="btn primary" type="submit">Connect</button>
+    <p id="loginError" class="error"></p>
+  </form>
+</section>
+
+<!-- ============ OFFLINE / WAKE ============ -->
+<section id="offline" class="screen center hidden">
+  <div class="card">
+    <div class="offline-icon"><svg viewBox="0 0 24 24"><path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.8 0"/></svg></div>
+    <h2 id="offlineTitle">Computer is offline</h2>
+    <p id="offlineMsg" class="muted">It may be shut down, asleep, or disconnected.</p>
+    <button id="wakeBtn" class="btn primary">Power on</button>
+    <button id="retryBtn" class="btn">Try again</button>
+    <p id="relayStatus" class="muted small"></p>
+    <button id="offlineSettings" class="link small">Wake relay settings</button>
+  </div>
+</section>
+
+<!-- ============ VIEWER ============ -->
+<section id="viewer" class="screen hidden">
+  <div id="stage">
+    <canvas id="canvas"></canvas>
+    <div id="spinner" class="spinner"></div>
+  </div>
+
+  <div id="status" class="status">
+    <span id="dot" class="dot"></span>
+    <span id="statusText">Connecting…</span>
+    <button id="exitWindow" class="chip hidden" title="Back to whole screen">✕ <span id="windowName"></span></button>
+  </div>
+
+  <div id="lockBar" class="lockbar hidden">
+    <span>🔒 Your computer is locked</span>
+    <button id="unlockBtn" class="chip on">Unlock</button>
+  </div>
+
+  <div id="keysBar" class="keys hidden">
+    <div class="row" id="modRow"></div>
+    <div class="row" id="keyRow"></div>
+  </div>
+
+  <nav id="toolbar">
+    <button data-act="mode" id="modeBtn"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 14h18M12 14v4"/></svg><span>Trackpad</span></button>
+    <button data-act="keyboard"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg><span>Type</span></button>
+    <button data-act="keys" id="keysBtn"><svg viewBox="0 0 24 24"><path d="M5 7h4v4H5zM15 7h4v4h-4zM5 15h14"/></svg><span>Keys</span></button>
+    <button data-act="apps"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Apps</span></button>
+    <button data-act="zoom" id="zoomBtn"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6M11 8v6"/></svg><span>Fit</span></button>
+    <button data-act="power" class="danger"><svg viewBox="0 0 24 24"><path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.8 0"/></svg><span>Power</span></button>
+    <button data-act="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>More</span></button>
+  </nav>
+
+  <textarea id="kbInput" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Keyboard input"></textarea>
+</section>
+
+<!-- ============ SHEETS ============ -->
+<div id="scrim" class="scrim hidden"></div>
+
+<div id="sheet-apps" class="sheet hidden">
+  <div class="grab"></div>
+  <h3>Show one app at a time</h3>
+  <p class="muted small">Pick a window — it's maximized and cropped to fill your phone.</p>
+  <div id="monitorChips" class="chips"></div>
+  <div id="appList" class="list"></div>
+</div>
+
+<div id="sheet-power" class="sheet hidden">
+  <div class="grab"></div>
+  <h3>Power</h3>
+  <div class="grid" id="powerGrid"></div>
+  <p class="muted small" id="powerNote"></p>
+</div>
+
+<div id="sheet-confirm" class="sheet hidden">
+  <div class="grab"></div>
+  <h3 id="confirmTitle">Are you sure?</h3>
+  <p class="muted" id="confirmMsg"></p>
+  <button id="confirmYes" class="btn danger-fill">Yes</button>
+  <button class="btn" data-close>Cancel</button>
+</div>
+
+<div id="sheet-settings" class="sheet hidden">
+  <div class="grab"></div>
+  <h3>Settings</h3>
+  <label class="field">Picture quality
+    <select id="setQuality">
+      <option value="auto">Auto (adapts to connection)</option>
+      <option value="35">Data saver</option>
+      <option value="60">Balanced</option>
+      <option value="85">Sharp</option>
+    </select>
+  </label>
+  <label class="field">Frame rate
+    <select id="setFps"><option>5</option><option>10</option><option>15</option><option selected>20</option><option>30</option></select>
+  </label>
+  <label class="field">Trackpad speed <input id="setSpeed" type="range" min="0.5" max="4" step="0.1"></label>
+  <label class="field row"><span>Natural scrolling</span><input id="setNatural" type="checkbox"></label>
+  <hr>
+  <h4 id="signinTitle">Computer sign-in</h4>
+  <p class="muted small" id="signinHelp">Save your computer's account password so PocketDesk can type it for you: to unlock the lock screen, at password prompts, and to sign in automatically after you power it on. It's stored encrypted on your computer and is never sent back to your phone.</p>
+  <p class="small" id="signinState"></p>
+  <label class="field">Account username <input id="osUser" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. jane or jane@outlook.com"></label>
+  <label class="field">Account password <input id="osPass" type="password" autocomplete="new-password" placeholder="Password (or PIN for unlocking only)"></label>
+  <label class="field">Your PocketDesk password, to confirm <input id="osConfirm" type="password" autocomplete="off"></label>
+  <button id="signinSave" class="btn">Save sign-in</button>
+  <div id="autologonBox" class="hidden">
+    <label class="field row"><span>Sign in to Windows automatically after a restart or power-on</span><input id="setAutologon" type="checkbox"></label>
+    <p class="muted small" id="autologonNote">Needs your real Microsoft/Windows account password (not a PIN). Asks for your PocketDesk password above.</p>
+  </div>
+  <button id="signinClear" class="link small hidden">Remove saved sign-in</button>
+  <p id="signinMsg" class="muted small"></p>
+  <hr>
+  <h4>Wake-on-LAN relay</h4>
+  <p class="muted small">To power on a computer that's off, run the wake relay on an always-on device at home (e.g. a Raspberry Pi). <span id="macHint"></span></p>
+  <label class="field">Relay address <input id="setRelay" type="url" placeholder="https://raspberrypi.tailnet.ts.net"></label>
+  <button id="relayLogin" class="btn">Link relay</button>
+  <p id="relayLinkStatus" class="muted small"></p>
+  <hr>
+  <button id="logoutBtn" class="btn">Sign out of this phone</button>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="s/app.js"></script>
+</body>
+</html>
