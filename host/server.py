@@ -276,6 +276,8 @@ class Session:
         self.rtt = 0.1
         self.last_hash = None
         self.last_cursor = None
+        self.last_seq = 0       # last trackpad move applied (the phone reconciles against it)
+        self.sent_seq = -1
         self.last_region_check = 0.0
 
     def to_abs(self, nx, ny):
@@ -318,6 +320,7 @@ class Session:
                 await asyncio.sleep(0.5)
                 continue
             self.view = view
+            seq = self.last_seq          # read before the position, so the position includes these moves
             cur = control.cursor_pos()
             ncur = None
             if cur:
@@ -325,15 +328,16 @@ class Session:
             if frame:
                 data, (w, h) = frame
                 self.last_hash = digest
-                await self.ws.send_json({"t": "frame", "w": w, "h": h, "view": view, "cursor": ncur,
+                await self.ws.send_json({"t": "frame", "w": w, "h": h, "view": view, "cursor": ncur, "seq": seq,
                                          "q": self.quality, "rtt": round(self.rtt * 1000),
                                          "desk": capture.DESKTOP["name"],
                                          "locked": winsignin.is_locked_desktop(capture.DESKTOP["name"])})
                 await self.ws.send_bytes(data)
                 self.acked.clear()
                 self.sent_at = time.monotonic()
-            elif ncur != self.last_cursor:
-                await self.ws.send_json({"t": "cursor", "cursor": ncur})
+            elif ncur != self.last_cursor or seq != self.sent_seq:
+                await self.ws.send_json({"t": "cursor", "cursor": ncur, "seq": seq})
+            self.sent_seq = seq
             self.last_cursor = ncur
             await asyncio.sleep(max(0.0, 1.0 / self.fps - (time.monotonic() - t0)))
 
@@ -373,6 +377,8 @@ class Session:
             return
         elif t in ("move", "rel", "btn", "scroll", "key", "text"):
             await run_input(self._input, m)
+            if "seq" in m:
+                self.last_seq = int(m["seq"])
         self.last_cursor = None  # make sure cursor updates promptly
 
 

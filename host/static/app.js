@@ -32,6 +32,20 @@ let info = null;
 let ws = null, wsOpen = false, reconnectTimer = null, offlineTimer = null;
 let bitmap = null, meta = null, view = null;      // view = logical rect of the frame
 let cursor = null, cursorLocalUntil = 0;           // normalized cursor within view
+// Trackpad moves not yet confirmed by the PC. The phone shows: PC's real position + these,
+// so it keeps correcting itself while you move instead of drifting until you stop.
+let moveSeq = 0, pendingMoves = [];
+function applyServerCursor(c, s) {
+  if (!c) return false;
+  if (typeof s === "number") pendingMoves = pendingMoves.filter((p) => p.seq > s);
+  else if (Date.now() > cursorLocalUntil) pendingMoves = [];   // older agent without move numbers
+  else return false;
+  if (Date.now() < cursorLocalUntil && !pendingMoves.length && typeof s !== "number") return false;
+  let x = c[0], y = c[1];
+  for (const p of pendingMoves) { x = clamp(x + p.dx, 0, 1); y = clamp(y + p.dy, 0, 1); }
+  cursor = [x, y];
+  return true;
+}
 let windowMode = null;
 let frames = 0, fpsShown = 0, lastRtt = 0;
 
@@ -181,7 +195,7 @@ async function onMessage(ev) {
       bitmap = bmp;
       const changed = !view || Math.abs(view.width / view.height - m.view.width / m.view.height) > 0.01;
       view = m.view;
-      if (m.cursor && Date.now() > cursorLocalUntil) cursor = m.cursor;
+      if (!(Date.now() < tapPlacedUntil)) applyServerCursor(m.cursor, m.seq);
       if (changed) resetView();
       setLocked(!!m.locked);
       $("spinner").classList.add("hidden");
@@ -192,7 +206,7 @@ async function onMessage(ev) {
   }
   const m = JSON.parse(ev.data);
   if (m.t === "frame") meta = m;
-  else if (m.t === "cursor") { if (m.cursor && Date.now() > cursorLocalUntil) { cursor = m.cursor; followCursor(); draw(); } }
+  else if (m.t === "cursor") { if (!(Date.now() < tapPlacedUntil) && applyServerCursor(m.cursor, m.seq)) { followCursor(); draw(); } }
   else if (m.t === "window_closed") { setWindowMode(null); toast("That window was closed"); }
   else if (m.t === "error") toast(m.msg);
 }
@@ -422,8 +436,10 @@ stage.addEventListener("contextmenu", (e) => e.preventDefault());
 // desktop browser convenience: wheel = scroll
 stage.addEventListener("wheel", (e) => { e.preventDefault(); send({ t: "scroll", dx: 0, dy: -Math.sign(e.deltaY) * 2 }); }, { passive: false });
 
-function setLocalCursor(nx, ny) {
+let tapPlacedUntil = 0;  // touch mode: briefly trust where the finger put the pointer
+function setLocalCursor(nx, ny, absolute = true) {
   cursor = [nx, ny]; cursorLocalUntil = Date.now() + 400;
+  if (absolute) tapPlacedUntil = Date.now() + 300;
   followCursor(); draw();
 }
 function relMove(dx, dy, dt) {
@@ -433,8 +449,11 @@ function relMove(dx, dy, dt) {
   const k = S.speed * accel;
   const s = view.width * scale();
   const ndx = dx * k / s, ndy = dy * k / (view.height * scale());
-  if (cursor) setLocalCursor(clamp(cursor[0] + ndx, 0, 1), clamp(cursor[1] + ndy, 0, 1));
-  send({ t: "rel", dx: ndx, dy: ndy });
+  if (cursor) setLocalCursor(clamp(cursor[0] + ndx, 0, 1), clamp(cursor[1] + ndy, 0, 1), false);
+  const seq = ++moveSeq;
+  pendingMoves.push({ seq, dx: ndx, dy: ndy });
+  if (pendingMoves.length > 300) pendingMoves.shift();
+  send({ t: "rel", dx: ndx, dy: ndy, seq });
 }
 
 // ------------------------------------------------------------------ keyboard
