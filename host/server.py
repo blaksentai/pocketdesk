@@ -18,12 +18,20 @@ import sys
 import time
 import uuid
 
-if platform.system() == "Windows":  # real pixel coordinates on HiDPI screens
+if platform.system() == "Windows":
+    # Use real pixels everywhere. Without this, at 125%/150% display scaling Windows reports
+    # the pointer in scaled units while screenshots are in real pixels, so they don't line up.
+    import ctypes
     try:
-        import ctypes
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # per-monitor v2 (Win10 1703+)
     except Exception:
-        pass
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
+                pass
 
 from aiohttp import WSMsgType, web
 
@@ -373,7 +381,9 @@ class Session:
         if t == "move":
             control.move_abs(*self.to_abs(m["x"], m["y"]))
         elif t == "rel":
-            control.move_rel(m["dx"] * self.view["width"], m["dy"] * self.view["height"])
+            v = self.view
+            control.move_rel(m["dx"] * v["width"], m["dy"] * v["height"],
+                             (v["left"], v["top"], v["width"], v["height"]))
         elif t == "btn":
             if "x" in m:
                 control.move_abs(*self.to_abs(m["x"], m["y"]))

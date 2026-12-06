@@ -44,9 +44,28 @@ def move_abs(x, y):
     _mouse.position = (int(x), int(y))
 
 
-def move_rel(dx, dy):
+_frac = [0.0, 0.0]  # sub-pixel movement carried over between trackpad events
+
+
+def move_rel(dx, dy, bounds=None):
+    """Move by (dx, dy) pixels. Fractions are kept and added to the next move, so slow,
+    precise finger movements aren't lost to rounding. `bounds` (left, top, width, height)
+    keeps the pointer on the screen the phone is showing (e.g. not on a switched-off monitor)."""
     _init()
-    _mouse.move(int(round(dx)), int(round(dy)))
+    _frac[0] += dx
+    _frac[1] += dy
+    ix, iy = int(_frac[0]), int(_frac[1])  # truncate toward zero, keep the remainder
+    _frac[0] -= ix
+    _frac[1] -= iy
+    if not ix and not iy:
+        return
+    x, y = _mouse.position
+    nx, ny = x + ix, y + iy
+    if bounds:
+        l, t, w, h = bounds
+        nx = max(l, min(l + w - 1, nx))
+        ny = max(t, min(t + h - 1, ny))
+    _mouse.position = (int(nx), int(ny))
 
 
 def button(name, action, count=1):
