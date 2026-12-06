@@ -18,6 +18,23 @@ function Say($msg, $color = "Cyan") { Write-Host ""; Write-Host "==> $msg" -Fore
 function Ok($msg) { Write-Host "    OK: $msg" -ForegroundColor Green }
 function Warn($msg) { Write-Host "    ! $msg" -ForegroundColor Yellow }
 function Fail($msg) { Write-Host ""; Write-Host "ERROR: $msg" -ForegroundColor Red; Read-Host "Press Enter to close"; exit 1 }
+function Native([scriptblock]$cmd) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try { & $cmd 2>&1 | ForEach-Object { "    $_" } } finally { $ErrorActionPreference = $old }
+}
+function WaitForAgent($seconds) {
+    for ($i = 0; $i -lt $seconds; $i++) {
+        try { Invoke-WebRequest "http://127.0.0.1:$Port/" -UseBasicParsing -TimeoutSec 2 | Out-Null; return $true } catch { Start-Sleep 1 }
+    }
+    return $false
+}
+function RemoveService {
+    if (Get-Service -Name "PocketDesk" -ErrorAction SilentlyContinue) {
+        Native { sc.exe stop PocketDesk } | Out-Null
+        Start-Sleep 2
+        Native { sc.exe delete PocketDesk } | Out-Null
+    }
+}
 function AskYes($q, $default = $false) {
     $hint = if ($default) { "[Y/n]" } else { "[y/N]" }
     $a = Read-Host "$q $hint"
@@ -45,6 +62,7 @@ Write-Host ""
 Write-Host "  PocketDesk installer" -ForegroundColor White
 Write-Host "  Setting up for: $ForUser"
 Write-Host "  Folder: $Root"
+Write-Host "  Tip: don't click inside this window while it works -- that pauses it. If it seems stuck, press Esc." -ForegroundColor DarkGray
 if (-not (Test-Path (Join-Path $HostDir "server.py"))) { Fail "Can't find host\server.py. Run this from the PocketDesk folder." }
 
 # ---------------------------------------------------------------- 1. Python + packages
@@ -63,7 +81,7 @@ Ok "Python $ver at $py"
 $pyw = Join-Path (Split-Path $py) "pythonw.exe"
 if (-not (Test-Path $pyw)) { $pyw = $py }
 
-& $py -m pip install --disable-pip-version-check --upgrade -r (Join-Path $HostDir "requirements.txt") qrcode
+Native { & $py -m pip install --disable-pip-version-check --upgrade -r (Join-Path $HostDir "requirements.txt") qrcode }
 if ($LASTEXITCODE -ne 0) { Fail "Installing Python packages failed (see the messages above)." }
 Ok "packages installed"
 
@@ -77,7 +95,9 @@ if ($hasPw -and -not (AskYes "A password is already set. Change it?")) {
 } else {
     Write-Host "    This is the password you'll type on your phone. Use 10+ characters."
     Push-Location $HostDir
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
     & $py server.py --set-password
+    $ErrorActionPreference = $old
     Pop-Location
     if ($LASTEXITCODE -ne 0) { Fail "Setting the password failed." }
 }
@@ -94,19 +114,8 @@ Get-CimInstance Win32_Process -Filter "Name like 'python%.exe'" |
     Where-Object { $_.CommandLine -like "*server.py*" -and $_.CommandLine -notlike "*--set-password*" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
-if ($useService) {
-    & $py -m pip install --disable-pip-version-check pywin32
-    $post = Join-Path (Split-Path $py) "Scripts\pywin32_postinstall.py"
-    if (Test-Path $post) { & $py $post -install | Out-Null }
-    Unregister-ScheduledTask -TaskName "PocketDesk" -Confirm:$false -ErrorAction SilentlyContinue
-    Push-Location $HostDir
-    & $py winservice.py stop 2>$null | Out-Null
-    & $py winservice.py --startup auto install
-    & $py winservice.py start
-    Pop-Location
-    if ($LASTEXITCODE -ne 0) { Fail "Installing the unlock service failed (see above). Run this again and answer N to use normal autostart." }
-    Ok "unlock service installed and started"
-} else {
+function InstallTask {
+    RemoveService
     $action = New-ScheduledTaskAction -Execute $pyw -Argument "`"$HostDir\server.py`"" -WorkingDirectory $HostDir
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $ForUser
     $principal = New-ScheduledTaskPrincipal -UserId $ForUser -LogonType Interactive -RunLevel Highest
@@ -119,11 +128,35 @@ if ($useService) {
     Ok "PocketDesk will start every time $ForUser signs in, and is starting now"
 }
 
-$up = $false
-for ($i = 0; $i -lt 20; $i++) {
-    try { Invoke-WebRequest "http://127.0.0.1:$Port/" -UseBasicParsing -TimeoutSec 2 | Out-Null; $up = $true; break } catch { Start-Sleep 1 }
+if ($useService) {
+    Write-Host "    Installing pywin32 (Windows service support)..."
+    Native { & $py -m pip install --disable-pip-version-check pywin32 }
+    $post = Join-Path (Split-Path $py) "Scripts\pywin32_postinstall.py"
+    if (Test-Path $post) {
+        Write-Host "    Registering pywin32 with Windows..."
+        Native { & $py $post -install -silent } | Out-Null
+    }
+    Unregister-ScheduledTask -TaskName "PocketDesk" -Confirm:$false -ErrorAction SilentlyContinue
+    RemoveService
+    Write-Host "    Installing the PocketDesk service..."
+    Push-Location $HostDir
+    Native { & $py winservice.py --startup auto install }
+    Pop-Location
+    Write-Host "    Starting it (up to 40 seconds)..."
+    Native { sc.exe start PocketDesk } | Out-Null      # doesn't wait, so it can't hang
+    if (WaitForAgent 40) {
+        Ok "unlock service installed and running"
+    } else {
+        Warn "The unlock service didn't start, so PocketDesk will use normal autostart instead."
+        Warn "(Lock-screen unlock won't be available; everything else works.)"
+        $useService = $false
+        InstallTask
+    }
+} else {
+    InstallTask
 }
-if ($up) { Ok "PocketDesk is running on port $Port" }
+
+if (WaitForAgent 20) { Ok "PocketDesk is running on port $Port" }
 else { Warn "PocketDesk didn't answer yet. If the phone can't connect later, run 'python server.py' in the host folder to see why." }
 
 # ---------------------------------------------------------------- 4. Tailscale
@@ -133,7 +166,7 @@ if (-not (Test-Path $ts)) {
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
         Fail "winget isn't available. Install Tailscale from https://tailscale.com/download, then run this again."
     }
-    winget install --id Tailscale.Tailscale -e --silent --accept-source-agreements --accept-package-agreements
+    Native { winget install --id Tailscale.Tailscale -e --silent --accept-source-agreements --accept-package-agreements }
     for ($i = 0; $i -lt 30 -and -not (Test-Path $ts); $i++) { Start-Sleep 1 }
     if (-not (Test-Path $ts)) { Fail "Tailscale didn't install. Install it from https://tailscale.com/download, then run this again." }
     Start-Sleep 5
@@ -145,7 +178,7 @@ $st = TsStatus
 if (-not $st -or $st.BackendState -ne "Running") {
     Write-Host "    Sign in to Tailscale in the browser window that opens (create a free account if you need one)."
     Write-Host "    Remember which account you use: you'll sign in to the same one on your phone."
-    & $ts up
+    Native { & $ts up }
     $st = TsStatus
 }
 if (-not $st -or $st.BackendState -ne "Running") { Fail "Tailscale isn't signed in. Open Tailscale from the Start menu, sign in, then run this again." }
@@ -154,21 +187,23 @@ Ok "signed in as this device: $dns"
 
 Write-Host "    Giving PocketDesk a private https address..."
 Write-Host "    (If Tailscale shows a link to 'enable HTTPS / Serve', open it, click Enable, and come back.)"
-& $ts serve --bg $Port
+Native { & $ts serve --bg $Port }
 if ($LASTEXITCODE -ne 0) { Fail "'tailscale serve' failed (see above)." }
 $url = "https://$dns"
 Ok "PocketDesk address: $url"
 
 # Only reachable through Tailscale from now on (not open on the local network)
-& $py -c "import json,sys; p=sys.argv[1]; c=json.load(open(p)); c['bind']='127.0.0.1'; json.dump(c,open(p,'w'),indent=2)" $cfgPath
-if ($useService) { Push-Location $HostDir; & $py winservice.py restart | Out-Null; Pop-Location }
+Native { & $py -c "import json,sys; p=sys.argv[1]; c=json.load(open(p)); c['bind']='127.0.0.1'; json.dump(c,open(p,'w'),indent=2)" $cfgPath }
+if ($useService) { Native { sc.exe stop PocketDesk } | Out-Null; Start-Sleep 3; Native { sc.exe start PocketDesk } | Out-Null }
 else { Stop-ScheduledTask -TaskName "PocketDesk"; Start-Sleep 2; Start-ScheduledTask -TaskName "PocketDesk" }
 Ok "PocketDesk now only accepts connections through Tailscale"
 
 # ---------------------------------------------------------------- 5. phone
 Say "Step 5/6: your phone"
 $qr = Join-Path $env:TEMP "pocketdesk-qr.png"
+$old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 & $py -c "import qrcode,sys; q=qrcode.QRCode(border=2); q.add_data(sys.argv[1]); q.make(); q.print_ascii(invert=True); q.make_image().save(sys.argv[2])" $url $qr
+$ErrorActionPreference = $old
 if (Test-Path $qr) { Start-Process $qr }
 Write-Host ""
 Write-Host "    On your phone:" -ForegroundColor White
