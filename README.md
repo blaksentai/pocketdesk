@@ -39,6 +39,22 @@ Works on **Windows 10/11, macOS and Linux (X11)**.
 
 ## 1. Set up the host (your computer)
 
+### Windows: one-click install
+
+Double-click **`install-windows.bat`** and follow the prompts. It does steps 1 and 2 below for you:
+- installs the Python packages
+- has you choose your PocketDesk password
+- makes PocketDesk start at every sign-in, and offers to install the unlock service instead
+- installs Tailscale, signs you in and gives PocketDesk a private `https://` address
+- shows a **QR code** to scan with your phone
+- optionally gets the PC ready for Wake-on-LAN
+
+You can run it again at any time; it skips whatever is already done. `uninstall-windows.bat` removes it all again.
+
+For the wake relay on a Raspberry Pi or other Linux box, run `wake-relay/install-relay.sh`.
+
+### Manual setup (any OS)
+
 You need Python 3.9 or newer.
 
 ```bash
