@@ -173,11 +173,14 @@ function connect() {
   const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
   ws = new WebSocket(url);
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => {
+  ws.onopen = async () => {
+    const canVideo = (await h264Ready) && store.get("engine", "video") === "video";
     wsOpen = true;
     lastDimSent = wantedDim();
+    resetDecoder();
     const video = store.get("videoMode", false);
-    ws.send(JSON.stringify({ t: "auth", token, monitor: S.monitor, quality: video ? "auto" : S.quality, fps: video ? 30 : S.fps, dim: lastDimSent }));
+    ws.send(JSON.stringify({ t: "auth", token, monitor: S.monitor, quality: video ? "auto" : S.quality,
+      fps: video ? (canVideo ? 60 : 30) : S.fps, dim: lastDimSent, codecs: canVideo ? ["h264"] : [] }));
     setStatus(info.hostname, "ok");
   };
   ws.onmessage = onMessage;
@@ -192,22 +195,70 @@ function connect() {
 }
 function send(obj) { if (wsOpen) ws.send(JSON.stringify(obj)); }
 
+// ------------------------------------------------------------------ smooth video (H.264 via WebCodecs)
+// The PC sends H.264 video when the phone can decode it; otherwise separate JPEG pictures.
+const h264Ready = (async () => {
+  try {
+    return !!window.VideoDecoder && (await VideoDecoder.isConfigSupported({ codec: "avc1.640028", optimizeForLatency: true })).supported;
+  } catch { return false; }
+})();
+let streamCodec = "jpeg", decoder = null, decCodec = null, decMeta = [], keyAskedAt = 0;
+function askKey() { if (Date.now() - keyAskedAt > 1000) { keyAskedAt = Date.now(); send({ t: "key" }); } }
+function resetDecoder() {
+  if (decoder) { try { decoder.close(); } catch {} }
+  decoder = null; decCodec = null;
+  if (decMeta.length) { send({ t: "ack", n: decMeta.length }); decMeta = []; }
+}
+function handleVideo(m, data) {
+  const codec = m.codec || "avc1.640028";
+  if (!decoder || decCodec !== codec || decoder.state === "closed") {
+    if (!m.key) { send({ t: "ack" }); askKey(); return; }  // can only start from a keyframe
+    resetDecoder();
+    decoder = new VideoDecoder({
+      output: onVideoFrame,
+      error: (e) => { console.warn("video decoder:", e); resetDecoder(); askKey(); },
+    });
+    decoder.configure({ codec, optimizeForLatency: true });
+    decCodec = codec;
+  }
+  decMeta.push(m);
+  try {
+    decoder.decode(new EncodedVideoChunk({ type: m.key ? "key" : "delta", timestamp: Math.round(performance.now() * 1000), data }));
+  } catch (e) { console.warn(e); resetDecoder(); askKey(); }
+}
+function onVideoFrame(frame) {
+  const m = decMeta.shift();
+  send({ t: "ack" });  // confirmed once shown, so the PC never gets ahead of what this phone can decode
+  if (bitmap) bitmap.close();
+  bitmap = frame;
+  if (m) applyFrameMeta(m);
+  draw();
+}
+function applyFrameMeta(m) {
+  const changed = !view || Math.abs(view.width / view.height - m.view.width / m.view.height) > 0.01;
+  view = m.view;
+  if (!(Date.now() < tapPlacedUntil)) applyServerCursor(m.cursor, m.seq);
+  if (changed) resetView();
+  setLocked(!!m.locked);
+  $("spinner").classList.add("hidden");
+  frames++; lastRtt = m.rtt;
+}
+
+let jpegSeq = 0, jpegShown = 0;
 async function onMessage(ev) {
   if (typeof ev.data !== "string") {
     const m = meta; meta = null;
     if (!m) return;
+    if (m.fmt === "h264") { handleVideo(m, ev.data); return; }
+    const id = ++jpegSeq;
     try {
       const bmp = await createImageBitmap(new Blob([ev.data], { type: "image/jpeg" }));
       send({ t: "ack" });
+      if (id < jpegShown) { bmp.close(); return; }  // a newer picture already finished decoding
+      jpegShown = id;
       if (bitmap) bitmap.close();
       bitmap = bmp;
-      const changed = !view || Math.abs(view.width / view.height - m.view.width / m.view.height) > 0.01;
-      view = m.view;
-      if (!(Date.now() < tapPlacedUntil)) applyServerCursor(m.cursor, m.seq);
-      if (changed) resetView();
-      setLocked(!!m.locked);
-      $("spinner").classList.add("hidden");
-      frames++; lastRtt = m.rtt;
+      applyFrameMeta(m);
       draw();
     } catch { send({ t: "ack" }); }
     return;
@@ -215,6 +266,7 @@ async function onMessage(ev) {
   const m = JSON.parse(ev.data);
   if (m.t === "frame") meta = m;
   else if (m.t === "cursor") { if (!(Date.now() < tapPlacedUntil) && applyServerCursor(m.cursor, m.seq)) { followCursor(); draw(); } }
+  else if (m.t === "codec") { streamCodec = m.codec; if (m.codec !== "h264") resetDecoder(); }
   else if (m.t === "window_closed") { setWindowMode(null); toast("That window was closed"); }
   else if (m.t === "error") toast(m.msg);
 }
@@ -833,6 +885,7 @@ function openSettings() {
   openSheet("sheet-settings");
   $("setQuality").value = String(S.quality);
   $("setFps").value = String(S.fps);
+  $("setEngine").value = store.get("engine", "video");
   $("setSpeed").value = S.speed;
   $("setNatural").checked = S.natural;
   $("setRelay").value = S.relay;
@@ -895,6 +948,11 @@ async function updateNudge() {
 }
 $("setQuality").onchange = (e) => { const v = e.target.value === "auto" ? "auto" : +e.target.value; save("quality", v); send({ t: "cfg", quality: v }); };
 $("setFps").onchange = (e) => { save("fps", +e.target.value); send({ t: "cfg", fps: +e.target.value }); };
+$("setEngine").onchange = (e) => {
+  store.set("engine", e.target.value);
+  connect();  // the stream type is chosen when connecting
+  toast(e.target.value === "video" ? "Smooth video on" : "Pictures mode on");
+};
 $("setSpeed").oninput = (e) => save("speed", +e.target.value);
 $("setNatural").onchange = (e) => save("natural", e.target.checked);
 $("relayLogin").onclick = async () => {
@@ -1189,8 +1247,9 @@ $("muteBtn").onclick = async () => {
 };
 $("setVideo").onchange = (e) => {
   store.set("videoMode", e.target.checked);
-  send({ t: "cfg", fps: e.target.checked ? 30 : S.fps, quality: e.target.checked ? "auto" : S.quality });
-  toast(e.target.checked ? "Video mode on: 30 frames per second" : "Video mode off");
+  const fps = streamCodec === "h264" ? 60 : 30;
+  send({ t: "cfg", fps: e.target.checked ? fps : S.fps, quality: e.target.checked ? "auto" : S.quality });
+  toast(e.target.checked ? `Video mode on: up to ${fps} frames per second` : "Video mode off");
 };
 
 // Sound: 8-bit mu-law mono from the PC, played through Web Audio with a small buffer

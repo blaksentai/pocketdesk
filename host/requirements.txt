@@ -2,6 +2,8 @@ aiohttp>=3.9
 mss>=9.0
 Pillow>=10.0
 pynput>=1.7.6
+# smooth H.264 video streaming (without it, PocketDesk streams pictures)
+av>=12
 # hear the computer's sound on the phone (Windows and Linux)
 numpy
 soundcard; sys_platform != "darwin"

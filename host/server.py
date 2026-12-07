@@ -7,9 +7,11 @@ Usage:
 """
 import argparse
 import asyncio
+import collections
 import getpass
 import json
 import logging
+import math
 import os
 import platform
 import secrets
@@ -45,6 +47,7 @@ import media
 import vault
 import windows
 import updater
+import video
 import winsignin
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -286,14 +289,32 @@ class Session:
         self.last_seq = 0       # last trackpad move applied (the phone reconciles against it)
         self.sent_seq = -1
         self.last_region_check = 0.0
+        self.codec = "jpeg"     # or "h264" when the phone can decode it and PyAV is installed
+        self.inflight = collections.deque()  # send times of frames the phone hasn't confirmed yet
+        self.base_rtt = 1.0     # lowest recent round trip: the connection's own delay
+        self.base_at = time.monotonic()
+        self.vstate = {"fps": 30, "bitrate": 2_500_000}
+        self.br_cap = 8_000_000
+        self.waited = 0.0       # seconds spent waiting for the phone since the last bitrate decision
+        self.br_ceiling = (0, 0.0)  # (bitrate, until): a level that just proved too much for the link
+        self.last_br_change = time.monotonic()
+        self.video_errors = 0
 
     def to_abs(self, nx, ny):
         v = self.view
         return v["left"] + nx * v["width"], v["top"] + ny * v["height"]
 
-    def on_ack(self):
-        self.rtt = 0.8 * self.rtt + 0.2 * (time.monotonic() - self.sent_at)
-        if self.auto:
+    def on_ack(self, n=1):
+        now = time.monotonic()
+        sample = None
+        for _ in range(min(n, len(self.inflight))):
+            sample = now - self.inflight.popleft()
+        if sample is not None:
+            self.rtt = 0.8 * self.rtt + 0.2 * sample
+            # lowest recent delay; creeps up 2 ms a second so it follows a link that really got slower
+            self.base_rtt = min(self.base_rtt + 0.002 * (now - self.base_at), sample)
+            self.base_at = now
+        if self.codec == "jpeg" and self.auto:
             if self.rtt > 0.30:
                 if self.quality > 35:
                     self.quality -= 5
@@ -306,10 +327,59 @@ class Session:
                     self.quality += 2
         self.acked.set()
 
+    def max_inflight(self):
+        """Frames allowed on their way at once: enough to cover the round trip at the frame rate
+        (so a slow link doesn't cap the frame rate), few enough that nothing piles up as delay."""
+        need = math.ceil(self.base_rtt * self.fps)
+        return max(3, min(16, need + 4)) if self.codec == "h264" else max(2, min(4, need + 1))
+
+    def adapt_bitrate(self):
+        """Lower the video bitrate when frames back up, raise it again while things flow."""
+        now = time.monotonic()
+        span = now - self.last_br_change
+        late = self.rtt > self.base_rtt + 0.06          # frames are queueing up somewhere
+        stalled = self.waited > 0.25 * span             # we spent a lot of time unable to send
+        ceiling = self.br_ceiling[0] if now < self.br_ceiling[1] else self.br_cap
+        if (late or stalled) and span > 2.0:
+            self.br_ceiling = (int(self.vstate["bitrate"] * 0.9), now + 30)  # don't retry this level soon
+            self.vstate["bitrate"] = max(300_000, int(self.vstate["bitrate"] * 0.7))
+        elif not late and self.waited < 0.05 * span and span > 6.0 and self.vstate["bitrate"] < min(self.br_cap, ceiling):
+            step = 1.15 if now < self.br_ceiling[1] else 1.4  # careful near a limit we just hit
+            self.vstate["bitrate"] = min(self.br_cap, ceiling, int(self.vstate["bitrate"] * step))
+        elif span > 6.0:
+            pass  # holding steady: start a fresh measuring window
+        else:
+            return
+        self.last_br_change = now
+        self.waited = 0.0
+
+    def video_dim(self):
+        # at low bitrates a smaller picture stays sharper than a big blurry one
+        br = self.vstate["bitrate"]
+        cap = 2560 if br >= 4_000_000 else 1920 if br >= 2_000_000 else 1600 if br >= 1_200_000 else 1280 if br >= 700_000 else 960
+        return min(self.dim, cap)
+
     async def stream(self):
         loop = asyncio.get_running_loop()
+        try:
+            await self._stream(loop)
+        finally:
+            capture.close_video(self.vstate)
+
+    async def _stream(self, loop):
         while not self.ws.closed:
-            await self.acked.wait()
+            # flow control: wait while enough frames are already on their way to the phone
+            while len(self.inflight) >= self.max_inflight() and not self.ws.closed:
+                self.acked.clear()
+                w0 = time.monotonic()
+                try:
+                    await asyncio.wait_for(self.acked.wait(), 3.0)
+                    self.waited += time.monotonic() - w0
+                except asyncio.TimeoutError:
+                    self.inflight.clear()  # confirmations lost (phone asleep?): start over
+                    self.vstate["force_key"] = True
+            if self.codec == "h264":
+                self.adapt_bitrate()
             t0 = time.monotonic()
             if self.window_id and t0 - self.last_region_check > 1.0:
                 self.last_region_check = t0
@@ -320,28 +390,48 @@ class Session:
                 else:
                     self.region = w
             try:
-                frame, view, digest = await capture.grab(
-                    loop, self.monitor, self.region, self.dim, self.quality, self.last_hash)
+                if self.codec == "h264":
+                    self.vstate["fps"] = self.fps
+                    packets, size, view, digest = await capture.grab_video(
+                        loop, self.monitor, self.region, self.video_dim(), self.last_hash, self.vstate)
+                    frame = (packets, size) if packets else None
+                    self.video_errors = 0
+                else:
+                    frame, view, digest = await capture.grab(
+                        loop, self.monitor, self.region, self.dim, self.quality, self.last_hash)
             except Exception as e:  # display asleep, locked, etc.
                 log.debug("capture failed: %s", e)
+                if self.codec == "h264":
+                    self.video_errors += 1
+                    if self.video_errors >= 5:  # video keeps failing: go back to pictures
+                        log.warning("video streaming failed (%s): using pictures", e)
+                        self.codec = "jpeg"
+                        await self.ws.send_json({"t": "codec", "codec": "jpeg"})
                 await asyncio.sleep(0.5)
                 continue
             self.view = view
+            self.last_hash = digest
             seq = self.last_seq          # read before the position, so the position includes these moves
             cur = control.cursor_pos()
             ncur = None
             if cur:
                 ncur = [(cur[0] - view["left"]) / view["width"], (cur[1] - view["top"]) / view["height"]]
             if frame:
-                data, (w, h) = frame
-                self.last_hash = digest
-                await self.ws.send_json({"t": "frame", "w": w, "h": h, "view": view, "cursor": ncur, "seq": seq,
-                                         "q": self.quality, "rtt": round(self.rtt * 1000),
-                                         "desk": capture.DESKTOP["name"],
-                                         "locked": winsignin.is_locked_desktop(capture.DESKTOP["name"])})
-                await self.ws.send_bytes(data)
-                self.acked.clear()
-                self.sent_at = time.monotonic()
+                common = {"t": "frame", "view": view, "cursor": ncur, "seq": seq,
+                          "rtt": round(self.rtt * 1000), "desk": capture.DESKTOP["name"],
+                          "locked": winsignin.is_locked_desktop(capture.DESKTOP["name"])}
+                if self.codec == "h264":
+                    packets, (w, h, codec) = frame
+                    for data, key in packets:
+                        await self.ws.send_json({**common, "fmt": "h264", "key": key, "codec": codec, "w": w, "h": h,
+                                                 "kbps": self.vstate["bitrate"] // 1000})
+                        await self.ws.send_bytes(data)
+                        self.inflight.append(time.monotonic())
+                else:
+                    data, (w, h) = frame
+                    await self.ws.send_json({**common, "w": w, "h": h, "q": self.quality})
+                    await self.ws.send_bytes(data)
+                    self.inflight.append(time.monotonic())
             elif ncur != self.last_cursor or seq != self.sent_seq:
                 await self.ws.send_json({"t": "cursor", "cursor": ncur, "seq": seq})
             self.sent_seq = seq
@@ -351,7 +441,9 @@ class Session:
     async def handle(self, m):
         t = m.get("t")
         if t == "ack":
-            self.on_ack()
+            self.on_ack(int(m.get("n", 1)))
+        elif t == "key":  # the phone's decoder needs a fresh start
+            self.vstate["force_key"] = True
         elif t == "cfg":
             if "monitor" in m:
                 self.monitor = int(m["monitor"])
@@ -362,13 +454,17 @@ class Session:
             if "quality" in m:
                 q = m["quality"]
                 self.auto = q == "auto"
+                # video: picture quality sets the most bandwidth it may use
+                self.br_cap = {35: 1_200_000, 60: 3_000_000, 85: 8_000_000}.get(None if q == "auto" else int(q), 8_000_000)
+                self.vstate["bitrate"] = min(self.vstate["bitrate"], self.br_cap)
                 self.req_quality = 70 if self.auto else max(20, min(95, int(q)))
                 self.quality = self.req_quality
                 if not self.auto:
                     self.dim = self.req_dim
             if "fps" in m:
-                self.fps = max(1, min(30, int(m["fps"])))
+                self.fps = max(1, min(60 if self.codec == "h264" else 30, int(m["fps"])))
             self.last_hash = None
+            self.vstate["force_key"] = True
         elif t == "window":
             wid = m.get("id")
             if wid:
@@ -413,7 +509,7 @@ class Session:
 
 
 async def ws_handler(request):
-    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=1 << 20)
+    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=1 << 20, compress=False)  # frames are already compressed
     await ws.prepare(request)
     try:
         first = await asyncio.wait_for(ws.receive_json(), timeout=10)
@@ -425,6 +521,10 @@ async def ws_handler(request):
         return ws
     log.info("viewer connected: %s", client_ip(request))
     s = Session(ws)
+    if "h264" in (first.get("codecs") or []) and video.AVAILABLE:
+        s.codec = "h264"
+    await ws.send_json({"t": "codec", "codec": s.codec})
+    log.info("streaming %s", "H.264 video" if s.codec == "h264" else "pictures")
     for k in ("monitor", "dim", "quality", "fps"):
         if k in first:
             await s.handle({"t": "cfg", k: first[k]})

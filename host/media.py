@@ -280,7 +280,7 @@ def setup(app, require_auth, cfg, log, run_input):
         return web.json_response({"ok": True})
 
     async def h_audio(request):
-        ws = web.WebSocketResponse(heartbeat=20)
+        ws = web.WebSocketResponse(heartbeat=20, compress=False)
         await ws.prepare(request)
         try:
             first = await asyncio.wait_for(ws.receive_json(), timeout=10)
