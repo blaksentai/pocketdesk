@@ -88,12 +88,44 @@ Ok "packages installed"
 # ---------------------------------------------------------------- 2. password
 Say "Step 2/6: PocketDesk password"
 $cfgPath = Join-Path $HostDir "config.json"
+# Updating from a copy in another folder? Bring the old settings (password, saved Windows
+# sign-in, relay) along instead of starting over.
+if (-not (Test-Path $cfgPath)) {
+    $old = @()
+    $task = Get-ScheduledTask -TaskName "PocketDesk" -ErrorAction SilentlyContinue
+    if ($task -and $task.Actions[0].WorkingDirectory) { $old += Join-Path $task.Actions[0].WorkingDirectory "config.json" }
+    $svc = Get-CimInstance Win32_Service -Filter "Name='PocketDesk'" -ErrorAction SilentlyContinue
+    $log = Get-ChildItem -Path (Split-Path $Root) -Filter "pocketdesk-service.log" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($svc -and $log) { $old += Join-Path $log.DirectoryName "config.json" }
+    foreach ($base in @((Split-Path $Root), (Split-Path (Split-Path $Root)), "$env:USERPROFILE\Documents",
+                        "$env:USERPROFILE\Downloads", "$env:USERPROFILE\Desktop", "$env:USERPROFILE\OneDrive\Documents")) {
+        if ($base -and (Test-Path $base)) {
+            $old += Get-ChildItem -Path $base -Filter "config.json" -Recurse -Depth 4 -ErrorAction SilentlyContinue |
+                Where-Object { $_.Directory.Name -eq "host" -and (Test-Path (Join-Path $_.DirectoryName "server.py")) } |
+                ForEach-Object { $_.FullName }
+        }
+    }
+    $found = $old | Where-Object { $_ -and (Test-Path $_) -and ((Resolve-Path $_).Path -ne $cfgPath) -and
+                                   ((Get-Content $_ -Raw) -match '"password_hash"') } |
+             Sort-Object { (Get-Item $_).LastWriteTime } -Descending | Select-Object -Unique -First 1
+    if ($found) {
+        Write-Host "    Found your settings from a previous install: $found"
+        if (AskYes "    Use them (keeps your password, saved Windows sign-in and relay)?" $true) {
+            Copy-Item $found $cfgPath
+            $oldRelay = Join-Path (Split-Path (Split-Path $found)) "wake-relay\relay_config.json"
+            $newRelay = Join-Path $Root "wake-relay\relay_config.json"
+            if ((Test-Path $oldRelay) -and -not (Test-Path $newRelay)) { Copy-Item $oldRelay $newRelay }
+            Ok "settings copied"
+        }
+    }
+}
 $hasPw = $false
 if (Test-Path $cfgPath) { $hasPw = (Get-Content $cfgPath -Raw) -match '"password_hash"' }
 if ($hasPw -and -not (AskYes "A password is already set. Change it?")) {
     Ok "keeping your existing password"
 } else {
     Write-Host "    This is the password you'll type on your phone. Use 10+ characters."
+    Write-Host "    (Nothing appears while you type -- that's normal.)"
     Push-Location $HostDir
     $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
     & $py server.py --set-password
