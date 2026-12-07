@@ -19,6 +19,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 
 from aiohttp import web
@@ -50,30 +51,43 @@ def installed():
 
 def _get(cfg, url, accept="application/vnd.github+json", timeout=20):
     req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "PocketDesk-updater"})
-    if cfg.get("github_token"):
+    if cfg.get("github_token") and url.startswith("https://api.github.com/"):
         # unredirected: the download redirects to another host, which gets a one-time link instead
         req.add_unredirected_header("Authorization", "Bearer " + cfg["github_token"])
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.read()
     except urllib.error.HTTPError as e:
-        if e.code in (401, 403) and cfg.get("github_token"):
-            raise UpdateError("GitHub didn't accept the saved token. It may have expired: add a new one below.")
-        if e.code in (403, 404, 401):
-            if e.code == 403 and "rate limit" in (e.read() or b"").decode(errors="replace").lower():
-                raise UpdateError("GitHub is limiting checks right now. Try again in an hour, or add a token below.")
-            raise UpdateError("Can't see the PocketDesk repository on GitHub. It's private, so add a "
-                              "GitHub token below (or make the repository public).")
-        raise UpdateError(f"GitHub answered {e.code}")
+        body = (e.read() or b"").decode(errors="replace").lower()
+        if e.code in (401, 403) and cfg.get("github_token") and "rate limit" not in body:
+            raise UpdateError("GitHub didn't accept the saved token. It may have expired: add a new one "
+                              "below, or remove it if the repository is public.")
+        if e.code in (403, 429) and "rate limit" in body:
+            raise UpdateError("GitHub is limiting checks right now. Try again in an hour.")
+        if e.code == 404:
+            repo = cfg.get("update_repo", DEFAULT_REPO)
+            raise UpdateError(f"GitHub can't find {repo}. If the repository is private, add a GitHub "
+                              "token below or make it public.")
+        raise UpdateError(f"GitHub answered with error {e.code}. Try again in a few minutes.")
     except urllib.error.URLError as e:
         raise UpdateError(f"Can't reach GitHub: {e.reason}")
 
 
 def latest(cfg):
     repo = cfg.get("update_repo", DEFAULT_REPO)
-    d = json.loads(_get(cfg, f"https://api.github.com/repos/{repo}/commits/{BRANCH}"))
-    return {"sha": d["sha"], "date": d["commit"]["committer"]["date"],
-            "message": d["commit"]["message"].split("\n")[0]}
+    if cfg.get("github_token"):  # private repository: only the API works
+        d = json.loads(_get(cfg, f"https://api.github.com/repos/{repo}/commits/{BRANCH}"))
+        return {"sha": d["sha"], "date": d["commit"]["committer"]["date"],
+                "message": d["commit"]["message"].split("\n")[0]}
+    # public repository: the commit feed has no hourly limit, unlike the API without a token
+    feed = ET.fromstring(_get(cfg, f"https://github.com/{repo}/commits/{BRANCH}.atom", accept="application/atom+xml"))
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    entry = feed.find("a:entry", ns)
+    if entry is None:
+        raise UpdateError("GitHub's list of versions was empty. Try again in a few minutes.")
+    return {"sha": entry.findtext("a:id", "", ns).rsplit("/", 1)[-1],
+            "date": entry.findtext("a:updated", "", ns),
+            "message": " ".join(entry.findtext("a:title", "", ns).split())}
 
 
 def status(cfg):
@@ -90,8 +104,12 @@ def status(cfg):
 
 def apply(cfg):
     new = latest(cfg)
+    if len(new["sha"]) != 40 or any(c not in "0123456789abcdef" for c in new["sha"]):
+        raise UpdateError("GitHub sent an unexpected answer. Try again in a few minutes.")
     repo = cfg.get("update_repo", DEFAULT_REPO)
-    data = _get(cfg, f"https://api.github.com/repos/{repo}/zipball/{new['sha']}", accept="*/*", timeout=120)
+    url = (f"https://api.github.com/repos/{repo}/zipball/{new['sha']}" if cfg.get("github_token")
+           else f"https://github.com/{repo}/archive/{new['sha']}.zip")
+    data = _get(cfg, url, accept="*/*", timeout=120)
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
