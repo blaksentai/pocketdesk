@@ -6,12 +6,18 @@ POST /api/files/upload?dir=&name=   raw body upload (phone -> PC), streamed to d
 POST /api/files/link            {path} -> short-lived download URL (so the phone's browser can download it)
 GET  /api/files/get?t=          the download itself (token-authorised, works as a plain link)
 POST /api/files/open            {path} open the file on the PC with its default app
+POST /share                     the phone's share sheet (photos, files, links from other apps)
+POST /api/share/claim           {id} the signed-in app accepts what was shared
 """
 import asyncio
+import json
 import os
 import platform
+import secrets
+import shutil
 import string
 import subprocess
+import tempfile
 import time
 import urllib.parse
 
@@ -120,7 +126,86 @@ def open_on_pc(path):
         subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+# ------------------------------------------------------------------ share sheet
+# Android posts shared items straight to /share, without the app's sign-in. They wait in a
+# temporary folder until the signed-in app claims them (then they go to the inbox), and are
+# deleted after a while if nobody does.
+PENDING_DIR = os.path.join(tempfile.gettempdir(), "pocketdesk-share")
+PENDING_TTL = 30 * 60
+SHARE_LIMIT = 2 << 30  # 2 GB per share
+
+
+def _clean_pending():
+    if not os.path.isdir(PENDING_DIR):
+        return
+    for name in os.listdir(PENDING_DIR):
+        path = os.path.join(PENDING_DIR, name)
+        try:
+            if time.time() - os.path.getmtime(path) > PENDING_TTL:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def claim_share(share_id):
+    if not share_id or not all(c.isalnum() or c in "-_" for c in share_id):
+        raise ValueError("Unknown share")
+    src = os.path.join(PENDING_DIR, share_id)
+    meta_path = os.path.join(src, "meta.json")
+    if not os.path.isfile(meta_path):
+        raise ValueError("This shared item has expired. Share it again.")
+    with open(meta_path, encoding="utf-8") as f:
+        meta = json.load(f)
+    dest = inbox()
+    saved = []
+    for i, name in enumerate(meta.get("files", [])):
+        target = unique_path(dest, name)
+        shutil.move(os.path.join(src, f"f{i}"), target)
+        saved.append({"name": os.path.basename(target), "path": target, "size": os.path.getsize(target)})
+    shutil.rmtree(src, ignore_errors=True)
+    return {"files": saved, "text": meta.get("text", ""), "url": meta.get("url", ""), "inbox": dest}
+
+
 def setup(app, require_auth, cfg, log):
+    async def h_share(request):
+        await asyncio.to_thread(_clean_pending)
+        share_id = secrets.token_urlsafe(12)
+        folder = os.path.join(PENDING_DIR, share_id)
+        os.makedirs(folder, exist_ok=True)
+        meta = {"files": [], "title": "", "text": "", "url": ""}
+        total = 0
+        try:
+            reader = await request.multipart()
+            async for part in reader:
+                if part.filename:
+                    with open(os.path.join(folder, f"f{len(meta['files'])}"), "wb") as f:
+                        while chunk := await part.read_chunk(1 << 16):
+                            total += len(chunk)
+                            if total > SHARE_LIMIT:
+                                raise ValueError("too large")
+                            f.write(chunk)
+                    meta["files"].append(safe_name(part.filename))
+                elif part.name in ("title", "text", "url"):
+                    meta[part.name] = (await part.text())[:20000]
+        except Exception as e:
+            shutil.rmtree(folder, ignore_errors=True)
+            log.warning("share failed: %s", e)
+            raise web.HTTPSeeOther("/?share_failed=1")
+        with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+        log.info("share received: %d file(s), %d bytes", len(meta["files"]), total)
+        raise web.HTTPSeeOther("/?pending=" + share_id)
+
+    @require_auth
+    async def h_claim(request):
+        try:
+            return web.json_response(await asyncio.to_thread(claim_share, (await request.json()).get("id", "")))
+        except Exception as e:
+            return web.json_response({"error": str(e)}, status=400)
+
+    app.router.add_post("/share", h_share)
+    app.router.add_post("/api/share/claim", h_claim)
+
     @require_auth
     async def h_places(request):
         return web.json_response({"places": await asyncio.to_thread(places), "inbox": await asyncio.to_thread(inbox)})

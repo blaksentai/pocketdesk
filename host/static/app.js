@@ -1033,28 +1033,44 @@ $("camInput").onchange = (e) => { uploadAll([...e.target.files], destDir); e.tar
 
 // ------------------------------------------------------------------ share from other apps (Android share sheet)
 async function handleShared() {
-  if (!new URLSearchParams(location.search).has("shared") || !token) return;
+  const q = new URLSearchParams(location.search);
+  if (!q.has("shared") && !q.has("pending") && !q.has("share_failed")) return;
   history.replaceState(null, "", location.pathname);
+  if (q.has("share_failed")) {
+    toast(q.get("share_failed") === "offline" ? "Couldn't send it: your PC isn't reachable" : "Couldn't send it to your PC. Try again.", 5000);
+    return;
+  }
+  if (!token) { toast("Sign in, then share it again", 5000); return; }
   try {
-    const cache = await caches.open("pocketdesk-share");
-    const res = await cache.match("/shared-data");
-    if (!res) return;
-    const data = await res.json();
-    const files = [];
-    for (let i = 0; i < (data.files || 0); i++) {
-      const r = await cache.match("/shared-file-" + i);
-      if (r) files.push(new File([await r.blob()], decodeURIComponent(r.headers.get("X-Name") || "shared-" + i), { type: r.headers.get("Content-Type") || "" }));
+    let files = [], data = {};
+    if (q.has("pending")) {  // the PC already has it; accept it into the inbox
+      data = await api("/api/share/claim", { method: "POST", body: JSON.stringify({ id: q.get("pending") }) });
+      files = data.files || [];
+    } else {  // older app version: the service worker stashed it on the phone
+      const cache = await caches.open("pocketdesk-share");
+      const res = await cache.match("/shared-data");
+      if (!res) return;
+      data = await res.json();
+      const blobs = [];
+      for (let i = 0; i < (data.files || 0); i++) {
+        const r = await cache.match("/shared-file-" + i);
+        if (r) blobs.push(new File([await r.blob()], decodeURIComponent(r.headers.get("X-Name") || "shared-" + i), { type: r.headers.get("Content-Type") || "" }));
+      }
+      await Promise.all((await cache.keys()).map((k) => cache.delete(k)));
+      if (blobs.length) { await openFiles(); await uploadAll(blobs, null); return; }
     }
-    await Promise.all((await cache.keys()).map((k) => cache.delete(k)));
     const text = [data.title, data.text, data.url].filter(Boolean).join("\n").trim();
-    if (files.length) { await openFiles(); await uploadAll(files, null); }
-    else if (text) {
+    if (files.length) {
+      curDir = data.inbox;
+      await openFiles();
+      toast(files.length === 1 ? `Saved ${files[0].name} to your PC` : `Saved ${files.length} files to your PC`, 4000);
+    } else if (text) {
       const link = (data.url || (text.match(/https?:\/\/\S+/) || [])[0]);
       await api("/api/clipboard", { method: "POST", body: JSON.stringify({ text }) });
       openSheet("sheet-clipboard"); $("clipText").value = text;
       toast(link ? "Link copied to the PC's clipboard" : "Copied to the PC's clipboard");
     }
-  } catch (e) { toast("Couldn't receive the shared item: " + e.message); }
+  } catch (e) { toast("Couldn't receive the shared item: " + e.message, 5000); }
 }
 
 // ------------------------------------------------------------------ clipboard

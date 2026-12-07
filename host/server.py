@@ -483,10 +483,6 @@ def make_app():
     app.router.add_post("/api/signin/autologon", signin_autologon)
     app.router.add_post("/api/cad", cad)
     app.router.add_get("/ws", ws_handler)
-    # normally the app's service worker catches shares; this only runs if it isn't installed yet
-    async def share_fallback(request):
-        raise web.HTTPSeeOther("/")
-    app.router.add_post("/share", share_fallback)
     files.setup(app, require_auth, CFG, log)
     media.setup(app, require_auth, CFG, log, run_input)
     app.router.add_static("/s/", STATIC)
