@@ -95,6 +95,8 @@ async def security_headers(request, handler):
         "connect-src 'self' ws: wss: http: https:")
     if request.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
+    elif request.path.startswith("/s/"):
+        resp.headers["Cache-Control"] = "no-cache"  # always check for a newer version (after updates)
     return resp
 
 
@@ -458,6 +460,17 @@ async def ws_handler(request):
 
 
 # ------------------------------------------------------------------ app
+async def index_page(request):
+    """index.html with its script and style links stamped with their file versions, so a phone
+    can never pair a new page with an old copy of the app's code."""
+    with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    for asset in ("app.js", "app.css"):
+        v = int(os.path.getmtime(os.path.join(STATIC, asset)))
+        html = html.replace(f'"s/{asset}"', f'"s/{asset}?v={v}"')
+    return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
 def static_file(name, ctype=None):
     async def h(request):
         resp = web.FileResponse(os.path.join(STATIC, name))
@@ -470,7 +483,7 @@ def static_file(name, ctype=None):
 
 def make_app():
     app = web.Application(middlewares=[security_headers])
-    app.router.add_get("/", static_file("index.html"))
+    app.router.add_get("/", index_page)
     app.router.add_get("/sw.js", static_file("sw.js", "application/javascript"))
     app.router.add_get("/manifest.webmanifest", static_file("manifest.webmanifest", "application/manifest+json"))
     app.router.add_post("/api/login", login)
