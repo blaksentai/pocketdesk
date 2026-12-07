@@ -243,8 +243,8 @@ class _WinTouch:
         info.touchMask = 0x7  # contact area, orientation, pressure
         info.rcContact.left, info.rcContact.right = int(x) - 2, int(x) + 2
         info.rcContact.top, info.rcContact.bottom = int(y) - 2, int(y) + 2
-        info.orientation = 90
-        info.pressure = 32000
+        info.orientation = 90   # 0-359
+        info.pressure = 512     # 0-1024 (anything above is rejected as an invalid parameter)
         ok = self.user32.InjectTouchInput(1, self.ctypes.byref(info))
         self.last = _time.monotonic()
         if not ok:
@@ -261,11 +261,13 @@ class _WinTouch:
             self._inject(self.UPDATE | held, x, y)
             self.pos = (x, y)
         elif action == "up" and self.active:
+            self.active = False
+            if (x, y) != self.pos:
+                self._inject(self.UPDATE | held, x, y)
             self._inject(self.UP, x, y)
-            self.active = False
         elif action == "cancel" and self.active:
-            self._inject(self.UP | self.CANCELED, *self.pos)
             self.active = False
+            self._inject(self.UP | self.CANCELED, *self.pos)
 
     def refresh(self):
         # Windows cancels a touch that isn't reported for a while, so keep a held finger alive
@@ -318,8 +320,23 @@ def touch_kind():
 
 
 def touch(action, x, y):
+    global _touch
     _init()
-    _touch_dev().event(action, x, y)
+    dev = _touch_dev()
+    try:
+        dev.event(action, x, y)
+    except OSError as e:
+        if not isinstance(dev, _WinTouch):
+            raise
+        dev.active = False
+        if action != "down":
+            return  # a lift or move Windows didn't take: the next touch starts fresh
+        # Windows won't take touch input here: carry on with the mouse instead of failing
+        import logging
+        logging.getLogger("pocketdesk").warning("touch injection unavailable (%s): using the mouse", e)
+        with _touch_lock:
+            _touch = _MouseTouch()
+        _touch.event(action, x, y)
 
 
 def touch_active():
