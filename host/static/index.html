@@ -141,6 +141,19 @@
   <button id="relayLogin" class="btn">Link relay</button>
   <p id="relayLinkStatus" class="muted small"></p>
   <hr>
+  <h4>Updates</h4>
+  <p class="small" id="updState">Checking…</p>
+  <div class="row2">
+    <button id="updCheck" class="btn">Check again</button>
+    <button id="updApply" class="btn primary hidden">Update now</button>
+  </div>
+  <details id="updTokenBox" class="small">
+    <summary class="muted">GitHub access (for a private repository)</summary>
+    <p class="muted small">Your PocketDesk repository is private, so your computer needs permission to download it. On github.com: Settings › Developer settings › Fine-grained tokens › Generate new token. Choose <b>Only select repositories</b> › pocketdesk, and under Repository permissions set <b>Contents</b> to <b>Read-only</b>. Paste it here. It's saved on your computer only.</p>
+    <label class="field">GitHub token <input id="updToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></label>
+    <div class="row2"><button id="updTokenSave" class="btn">Save token</button><button id="updTokenClear" class="btn hidden">Remove token</button></div>
+  </details>
+  <hr>
   <button id="logoutBtn" class="btn">Sign out of this phone</button>
 </div>
 

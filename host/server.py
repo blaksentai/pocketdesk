@@ -44,6 +44,7 @@ import files
 import media
 import vault
 import windows
+import updater
 import winsignin
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -484,6 +485,7 @@ def make_app():
     app.router.add_post("/api/cad", cad)
     app.router.add_get("/ws", ws_handler)
     files.setup(app, require_auth, CFG, log)
+    updater.setup(app, require_auth, CFG)
     media.setup(app, require_auth, CFG, log, run_input)
     app.router.add_static("/s/", STATIC)
     return app

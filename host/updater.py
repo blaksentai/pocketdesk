@@ -1,0 +1,196 @@
+"""Update PocketDesk from its GitHub repository, from the phone.
+
+GET  /api/update          what's installed, what's on GitHub
+POST /api/update          {token} save a GitHub token (for a private repository); "" removes it
+POST /api/update/apply    download the latest version, install it and restart
+
+Your settings (config.json, relay_config.json) aren't in the repository, so an update never
+touches them.
+"""
+import asyncio
+import io
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import zipfile
+
+from aiohttp import web
+
+import auth
+import winsignin
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+VERSION_FILE = os.path.join(HERE, ".installed_version")
+DEFAULT_REPO = "blaksentai/pocketdesk"
+BRANCH = "main"
+KEEP = {"host/config.json", "wake-relay/relay_config.json"}  # never overwritten
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+log = logging.getLogger("pocketdesk.update")
+
+
+class UpdateError(Exception):
+    pass
+
+
+def installed():
+    try:
+        with open(VERSION_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _get(cfg, url, accept="application/vnd.github+json", timeout=20):
+    req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "PocketDesk-updater"})
+    if cfg.get("github_token"):
+        # unredirected: the download redirects to another host, which gets a one-time link instead
+        req.add_unredirected_header("Authorization", "Bearer " + cfg["github_token"])
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403) and cfg.get("github_token"):
+            raise UpdateError("GitHub didn't accept the saved token. It may have expired: add a new one below.")
+        if e.code in (403, 404, 401):
+            if e.code == 403 and "rate limit" in (e.read() or b"").decode(errors="replace").lower():
+                raise UpdateError("GitHub is limiting checks right now. Try again in an hour, or add a token below.")
+            raise UpdateError("Can't see the PocketDesk repository on GitHub. It's private, so add a "
+                              "GitHub token below (or make the repository public).")
+        raise UpdateError(f"GitHub answered {e.code}")
+    except urllib.error.URLError as e:
+        raise UpdateError(f"Can't reach GitHub: {e.reason}")
+
+
+def latest(cfg):
+    repo = cfg.get("update_repo", DEFAULT_REPO)
+    d = json.loads(_get(cfg, f"https://api.github.com/repos/{repo}/commits/{BRANCH}"))
+    return {"sha": d["sha"], "date": d["commit"]["committer"]["date"],
+            "message": d["commit"]["message"].split("\n")[0]}
+
+
+def status(cfg):
+    cur = installed()
+    out = {"installed": cur, "repo": cfg.get("update_repo", DEFAULT_REPO), "has_token": bool(cfg.get("github_token"))}
+    try:
+        new = latest(cfg)
+        out["latest"] = new
+        out["available"] = not cur or cur.get("sha") != new["sha"]
+    except UpdateError as e:
+        out["error"] = str(e)
+    return out
+
+
+def apply(cfg):
+    new = latest(cfg)
+    repo = cfg.get("update_repo", DEFAULT_REPO)
+    data = _get(cfg, f"https://api.github.com/repos/{repo}/zipball/{new['sha']}", accept="*/*", timeout=120)
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise UpdateError("The download from GitHub was damaged. Try again.")
+    names = [n for n in zf.namelist() if not n.endswith("/")]
+    if not any(n.split("/", 1)[-1] == "host/server.py" for n in names):
+        raise UpdateError("That download doesn't look like PocketDesk")
+
+    req_path = os.path.join(HERE, "requirements.txt")
+    old_reqs = open(req_path, "rb").read() if os.path.exists(req_path) else b""
+
+    # unpack everything first, then swap files in, so a failed download changes nothing
+    with tempfile.TemporaryDirectory(prefix="pocketdesk-update-") as tmp:
+        files = []
+        for n in names:
+            rel = n.split("/", 1)[1] if "/" in n else ""
+            if not rel or rel in KEEP or ".." in rel.split("/"):
+                continue
+            dst = os.path.join(tmp, *rel.split("/"))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with zf.open(n) as src, open(dst, "wb") as out:
+                shutil.copyfileobj(src, out)
+            files.append(rel)
+        for rel in files:
+            dst = os.path.join(ROOT, *rel.split("/"))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            part = dst + ".update"
+            shutil.copyfile(os.path.join(tmp, *rel.split("/")), part)
+            os.replace(part, dst)
+
+    if open(req_path, "rb").read() != old_reqs:
+        py = sys.executable
+        if os.path.basename(py).lower() == "pythonw.exe":
+            py = os.path.join(os.path.dirname(py), "python.exe")
+        r = subprocess.run([py, "-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", req_path],
+                           capture_output=True, timeout=900, creationflags=NO_WINDOW)
+        if r.returncode != 0:
+            log.warning("pip after update: %s", (r.stderr or b"").decode(errors="replace")[-2000:])
+
+    with open(VERSION_FILE, "w", encoding="utf-8") as f:
+        json.dump({**new, "updated": int(time.time())}, f)
+    log.info("updated to %s (%s)", new["sha"][:7], new["message"])
+    return new
+
+
+def restart():
+    """Start the new version. Under the Windows unlock service, the service starts it again by
+    itself as soon as this process ends; otherwise start a fresh copy that waits for the port."""
+    if not winsignin.SYSTEM_MODE:
+        cmd = [sys.executable, os.path.join(HERE, "server.py")] + sys.argv[1:]
+        relaunch = ("import subprocess,sys,time; time.sleep(3); "
+                    "subprocess.Popen(sys.argv[1:], cwd=%r)" % HERE)
+        flags = 0
+        if os.name == "nt":
+            flags = 0x00000008 | 0x00000200 | NO_WINDOW  # detached, own process group, no console
+        try:
+            subprocess.Popen([sys.executable, "-c", relaunch] + cmd, cwd=HERE, creationflags=flags | 0x01000000
+                             if os.name == "nt" else 0, start_new_session=os.name != "nt", close_fds=True)
+        except OSError:  # not allowed to leave the scheduled task's job
+            subprocess.Popen([sys.executable, "-c", relaunch] + cmd, cwd=HERE, creationflags=flags,
+                             start_new_session=os.name != "nt", close_fds=True)
+    logging.shutdown()
+    os._exit(0)
+
+
+def setup(app, require_auth, cfg):
+    busy = asyncio.Lock()
+
+    @require_auth
+    async def h_status(request):
+        return web.json_response(await asyncio.to_thread(status, cfg))
+
+    @require_auth
+    async def h_token(request):
+        token = str((await request.json()).get("token", "")).strip()
+        disk = auth.load_config()
+        if token:
+            disk["github_token"] = cfg["github_token"] = token
+        else:
+            disk.pop("github_token", None)
+            cfg.pop("github_token", None)
+        auth.save_config(disk)
+        return web.json_response(await asyncio.to_thread(status, cfg))
+
+    @require_auth
+    async def h_apply(request):
+        if busy.locked():
+            return web.json_response({"error": "Already updating"}, status=409)
+        async with busy:
+            try:
+                new = await asyncio.to_thread(apply, cfg)
+            except UpdateError as e:
+                return web.json_response({"error": str(e)}, status=400)
+            except Exception as e:
+                log.exception("update failed")
+                return web.json_response({"error": f"Update failed: {e}"}, status=500)
+        asyncio.get_running_loop().call_later(1.0, restart)  # after this answer reaches the phone
+        return web.json_response({"ok": True, "version": new})
+
+    app.router.add_get("/api/update", h_status)
+    app.router.add_post("/api/update", h_token)
+    app.router.add_post("/api/update/apply", h_apply)

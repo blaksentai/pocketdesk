@@ -833,7 +833,58 @@ function openSettings() {
   $("relayLinkStatus").textContent = S.relayToken ? "Relay linked ✓" : "";
   $("logoutBtn").classList.toggle("hidden", !token);
   $("signinMsg").textContent = "";
-  if (token && info) refreshSignin();
+  if (token && info) { refreshSignin(); refreshUpdate(); }
+}
+
+// ------------------------------------------------------------------ updates
+const fmtDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+function showUpdate(d) {
+  const cur = d.installed, nw = d.latest;
+  let msg = cur ? `Installed: ${cur.message} (${fmtDate(cur.date)}).` : "Installed version unknown (set up from a ZIP).";
+  if (d.error) msg += " " + d.error;
+  else if (d.available) msg += ` New: ${nw.message} (${fmtDate(nw.date)}).`;
+  else msg += " You're up to date.";
+  $("updState").textContent = msg;
+  $("updApply").classList.toggle("hidden", !!d.error || !d.available);
+  $("updTokenClear").classList.toggle("hidden", !d.has_token);
+  if (d.error && !d.has_token) $("updTokenBox").open = true;
+}
+async function refreshUpdate() {
+  $("updState").textContent = "Checking GitHub…";
+  $("updApply").classList.add("hidden");
+  try { showUpdate(await api("/api/update")); } catch (e) { $("updState").textContent = e.message; }
+}
+$("updCheck").onclick = refreshUpdate;
+async function saveUpdToken(t) {
+  $("updState").textContent = "Checking GitHub…";
+  try { showUpdate(await api("/api/update", { method: "POST", body: JSON.stringify({ token: t }) })); $("updToken").value = ""; }
+  catch (e) { $("updState").textContent = e.message; }
+}
+$("updTokenSave").onclick = () => { const t = $("updToken").value.trim(); if (t) saveUpdToken(t); };
+$("updTokenClear").onclick = () => saveUpdToken("");
+$("updApply").onclick = async () => {
+  $("updApply").disabled = true;
+  $("updState").textContent = "Downloading and installing… (this can take a minute)";
+  try {
+    await api("/api/update/apply", { method: "POST", body: "{}" });
+  } catch (e) { $("updState").textContent = e.message; $("updApply").disabled = false; return; }
+  $("updState").textContent = "Installed. PocketDesk is restarting…";
+  await new Promise((r) => setTimeout(r, 4000));
+  for (let i = 0; i < 60; i++) {  // wait for the new version to answer, then load it
+    try { const r = await fetch("/api/info", { headers: { Authorization: "Bearer " + token }, cache: "no-store" }); if (r.ok) { location.reload(); return; } } catch {}
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  $("updState").textContent = "PocketDesk hasn't come back yet. If it doesn't, restart your computer.";
+  $("updApply").disabled = false;
+};
+// Mention new versions once a day, without being asked
+async function updateNudge() {
+  if (Date.now() - store.get("updChecked", 0) < 86400000) return;
+  try {
+    const d = await api("/api/update");
+    store.set("updChecked", Date.now());
+    if (d.available && d.installed) toast("A PocketDesk update is available: More › Settings › Updates", 5000);
+  } catch {}
 }
 $("setQuality").onchange = (e) => { const v = e.target.value === "auto" ? "auto" : +e.target.value; save("quality", v); send({ t: "cfg", quality: v }); };
 $("setFps").onchange = (e) => { save("fps", +e.target.value); send({ t: "cfg", fps: +e.target.value }); };
@@ -1183,5 +1234,5 @@ $("setSound").onchange = (e) => e.target.checked ? startSound() : stopSound();
 // ------------------------------------------------------------------ PWA
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
 
-start().then(handleShared);
+start().then(handleShared).then(() => setTimeout(updateNudge, 5000));
 })();
