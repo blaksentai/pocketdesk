@@ -144,6 +144,72 @@
   <button id="logoutBtn" class="btn">Sign out of this phone</button>
 </div>
 
+<div id="sheet-more" class="sheet hidden">
+  <div class="grab"></div>
+  <h3>More</h3>
+  <div class="grid">
+    <button class="pbtn" data-open="files"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Files</span><small>send &amp; get files, photos</small></button>
+    <button class="pbtn" data-open="media"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg><span>Media &amp; sound</span><small>volume, play/pause, hear PC</small></button>
+    <button class="pbtn" data-open="clipboard"><svg viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/></svg><span>Clipboard</span><small>copy between phone &amp; PC</small></button>
+    <button class="pbtn" data-open="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg><span>Settings</span><small>quality, sign-in, relay</small></button>
+  </div>
+</div>
+
+<div id="sheet-files" class="sheet tall hidden">
+  <div class="grab"></div>
+  <h3>Files</h3>
+  <div class="row2">
+    <label class="btn primary filebtn"><input id="camInput" type="file" accept="image/*,video/*" capture="environment" hidden>📷 Camera</label>
+    <label class="btn primary filebtn"><input id="fileInput" type="file" multiple hidden>⬆ Send files</label>
+  </div>
+  <p class="muted small">Sending to: <b id="destName">Downloads\PocketDesk</b> · <button class="link small" id="destHere">use the folder below</button></p>
+  <div id="uploads" class="list"></div>
+  <div id="placeChips" class="chips"></div>
+  <div class="pathbar"><button class="chip" id="upDir">⬆ Up</button><span id="curPath" class="muted small"></span></div>
+  <div id="fileList" class="list files"></div>
+</div>
+
+<div id="sheet-fileaction" class="sheet hidden">
+  <div class="grab"></div>
+  <h3 id="faName">file</h3>
+  <p class="muted small" id="faInfo"></p>
+  <button class="btn primary" id="faDownload">⬇ Save to phone</button>
+  <button class="btn" id="faShare">↗ Share… (WhatsApp, email, …)</button>
+  <button class="btn" id="faOpen">🖥 Open on PC</button>
+</div>
+
+<div id="sheet-media" class="sheet hidden">
+  <div class="grab"></div>
+  <h3>Media &amp; sound</h3>
+  <div class="transport">
+    <button class="tbtn" data-media="previous" aria-label="Previous">⏮</button>
+    <button class="tbtn big" data-media="play_pause" aria-label="Play or pause">⏯</button>
+    <button class="tbtn" data-media="next" aria-label="Next">⏭</button>
+  </div>
+  <p class="muted small center-text">Controls whatever is playing on your PC (Spotify, YouTube, Netflix…)</p>
+  <div id="volBox" class="volrow">
+    <button class="tbtn small" id="muteBtn" aria-label="Mute">🔊</button>
+    <input id="volume" type="range" min="0" max="100" step="1">
+    <span id="volText" class="muted small">–</span>
+  </div>
+  <label class="field row" id="soundRow"><span>🎧 Hear PC sound on this phone</span><input id="setSound" type="checkbox"></label>
+  <p class="muted small" id="soundNote"></p>
+  <label class="field row"><span>🎬 Video mode (smoother picture for watching)</span><input id="setVideo" type="checkbox"></label>
+</div>
+
+<div id="sheet-clipboard" class="sheet hidden">
+  <div class="grab"></div>
+  <h3>Clipboard</h3>
+  <button class="btn" id="clipGet">⬇ Get the PC's clipboard</button>
+  <textarea id="clipText" rows="5" placeholder="Text to send to the PC — or tap “Get the PC's clipboard”"></textarea>
+  <div class="row2">
+    <button class="btn" id="clipPastePhone">📋 Paste from phone</button>
+    <button class="btn" id="clipCopyPhone">Copy to phone</button>
+  </div>
+  <button class="btn primary" id="clipSend">⬆ Put on the PC's clipboard</button>
+  <p class="muted small">Then press Ctrl+V on the PC (Keys → Paste).</p>
+</div>
+
 <div id="toast" class="toast hidden"></div>
 
 <script src="s/app.js"></script>

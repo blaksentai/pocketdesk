@@ -25,7 +25,10 @@ PocketDesk is a small remote desktop app you host yourself. A lightweight agent 
 | | |
 |---|---|
 | **Mobile-adapted view** | **Fit** shows the whole screen. **Fill** fills your phone's screen. **Zoom** magnifies and follows the pointer so text is readable. You can also pinch to zoom anywhere. **Apps** maximizes one window and crops the stream to it, so a desktop app fills your phone like a mobile app. |
-| **Two input modes** | **Trackpad**: drag to move the pointer, tap to click. **Touch**: tap exactly where you want to click. |
+| **Two input modes** | **Trackpad**: drag to move the pointer, tap to click. **Touch**: use the screen like a touchscreen laptop. Tap, swipe to scroll, drag things, and press-and-hold to right-click. On Windows this is real touch input. |
+| **Files and photos** | Send photos straight from your phone's **camera** or gallery, or any file, to the PC. Browse the PC's folders, save files to your phone, **share** them to WhatsApp, email and other apps, or open them on the PC. On Android, PocketDesk appears in the **Share** menu of every app. |
+| **Media and sound** | Play/pause, next and previous for whatever's playing (Spotify, YouTube, Netflix…), a **volume** slider and mute. **Hear the PC's sound on your phone** on Windows and Linux, at about 1.5 MB per minute. **Video mode** gives a smoother 30 fps picture for watching. |
+| **Clipboard** | Copy text on the phone and paste it on the PC, or the other way round. Links shared to PocketDesk land on the PC's clipboard. |
 | **Keyboard** | Your phone's keyboard (autocorrect and dictation work). A keys bar adds Esc, Tab, arrows, F1–F12 and sticky Ctrl/Alt/Shift/Win (tap once for one key, double-tap to lock). It also has shortcut buttons (Copy, Paste, Undo, App switch, Task Manager…) that adapt to Windows or macOS. |
 | **Power** | Shut down, restart, sleep, hibernate, lock and sign out. **Power on** works through Wake-on-LAN. |
 | **Adaptive streaming** | JPEG frames with flow control. Quality and resolution go down on slow connections, and unchanged frames aren't sent, so an idle screen uses almost no data. |
@@ -166,6 +169,8 @@ Once it's running you can see and unlock the lock screen, approve UAC prompts, a
 | Two-finger drag | Scroll | Scroll |
 | Pinch | Zoom the view | Zoom the view |
 
+In Touch mode, two-finger drag pans the view when you're zoomed in, and scrolls the PC when you're not. On Windows, PocketDesk sends genuine touch input, so apps react exactly as they would on a touchscreen.
+
 The **Fit / Fill / Zoom** button cycles through view presets. **Type** opens your phone's keyboard, and **Keys** opens the special keys bar.
 
 ## Security notes
@@ -178,7 +183,8 @@ The **Fit / Fill / Zoom** button cycles through view presets. **Type** opens you
 ## Known limitations
 
 - **Windows lock screen and UAC prompts** need the unlock service (section 4). Without it, a locked PC has to be unlocked in person, and PocketDesk warns you before locking. The **macOS lock screen** can't be controlled by apps at all. Linux/X11 screen lockers work.
-- No audio, file transfer or clipboard sync yet.
+- Sound streaming isn't available on macOS, because macOS can't capture its own sound without extra software. It's mono, about phone-call-to-radio quality, so it suits videos and speech rather than hi-fi music.
+- Sharing from other apps needs Android (Chrome). iPhones can still send files with **Files → Send files**.
 - Linux needs X11. Wayland isn't supported.
 
 ## Project layout
@@ -189,6 +195,8 @@ host/                 runs on the computer you want to control
   capture.py          screen capture + JPEG encoding (mss + Pillow)
   control.py          mouse/keyboard injection (pynput/XTest) + power commands
   windows.py          window list / focus / bounds for the Apps view
+  files.py            file transfer (send, browse, download, open on PC)
+  media.py            volume, media keys, clipboard, sound streaming
   auth.py             password hashing, tokens, login rate limiting
   vault.py            encrypted storage for the computer's sign-in password
   winsignin.py        Windows automatic sign-in, secure-desktop access, Ctrl+Alt+Del

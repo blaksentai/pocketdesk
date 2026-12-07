@@ -170,3 +170,28 @@ input[type=text] {
   display: flex; align-items: center; gap: 10px; white-space: nowrap; font-size: 14px;
   background: #151922f0; border: 1px solid var(--line); border-radius: 999px; padding: 6px 6px 6px 14px;
 }
+
+.sheet.tall { max-height: 88vh; }
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.filebtn { display: flex; align-items: center; justify-content: center; }
+.pathbar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pathbar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.list.files button { flex-direction: row; align-items: center; gap: 10px; padding: 10px 12px; }
+.list.files .ic { font-size: 20px; flex: none; }
+.list.files .meta { display: flex; flex-direction: column; min-width: 0; }
+.upl { background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font-size: 13px; }
+.upl .bar { height: 4px; background: var(--line); border-radius: 2px; margin-top: 6px; overflow: hidden; }
+.upl .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+.upl.done .bar i { background: var(--ok); }
+.upl.fail .bar i { background: var(--danger); }
+.transport { display: flex; justify-content: center; align-items: center; gap: 18px; margin: 6px 0; }
+.tbtn { width: 60px; height: 60px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel-2); font-size: 24px; cursor: pointer; }
+.tbtn.big { width: 76px; height: 76px; font-size: 30px; background: var(--accent); border-color: var(--accent); }
+.tbtn.small { width: 44px; height: 44px; font-size: 18px; flex: none; }
+.tbtn:active { transform: scale(.95); }
+.volrow { display: flex; align-items: center; gap: 12px; }
+.volrow input { flex: 1; }
+.volrow span { width: 40px; text-align: right; }
+.center-text { text-align: center; }
+textarea#clipText { width: 100%; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  padding: 12px; font-family: inherit; font-size: 16px; -webkit-user-select: text; user-select: text; resize: vertical; }

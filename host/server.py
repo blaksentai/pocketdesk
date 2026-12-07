@@ -40,6 +40,8 @@ import concurrent.futures
 import auth
 import capture
 import control
+import files
+import media
 import vault
 import windows
 import winsignin
@@ -145,6 +147,8 @@ async def info(request):
         "autologon": winsignin.autologon_status(),
         "unlock_service": winsignin.SYSTEM_MODE,
         "can_unlock": platform.system() == "Linux" or winsignin.SYSTEM_MODE,
+        "touch": await run_input(control.touch_kind),
+        "media": await asyncio.to_thread(media.capabilities),
     })
 
 
@@ -375,6 +379,9 @@ class Session:
             self.last_hash = None
         elif self.view is None:
             return
+        elif t == "touch":
+            x, y = self.to_abs(min(max(m["x"], 0), 1), min(max(m["y"], 0), 1))
+            await run_input(control.touch, m["a"], x, y)
         elif t in ("move", "rel", "btn", "scroll", "key", "text"):
             await run_input(self._input, m)
             if "seq" in m:
@@ -419,6 +426,16 @@ async def ws_handler(request):
         if k in first:
             await s.handle({"t": "cfg", k: first[k]})
     task = asyncio.create_task(s.stream())
+
+    async def keep_touch_alive():
+        while not ws.closed:
+            await asyncio.sleep(0.07)
+            if control.touch_active():
+                try:
+                    await run_input(control.touch_refresh)
+                except Exception:
+                    pass
+    keepalive = asyncio.create_task(keep_touch_alive())
     try:
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
@@ -430,6 +447,11 @@ async def ws_handler(request):
                 await ws.send_json({"t": "error", "msg": str(e)})
     finally:
         task.cancel()
+        keepalive.cancel()
+        try:  # never leave a finger "stuck" on the screen
+            await run_input(control.touch, "cancel", 0, 0)
+        except Exception:
+            pass
         log.info("viewer disconnected: %s", client_ip(request))
     return ws
 
@@ -461,6 +483,12 @@ def make_app():
     app.router.add_post("/api/signin/autologon", signin_autologon)
     app.router.add_post("/api/cad", cad)
     app.router.add_get("/ws", ws_handler)
+    # normally the app's service worker catches shares; this only runs if it isn't installed yet
+    async def share_fallback(request):
+        raise web.HTTPSeeOther("/")
+    app.router.add_post("/share", share_fallback)
+    files.setup(app, require_auth, CFG, log)
+    media.setup(app, require_auth, CFG, log, run_input)
     app.router.add_static("/s/", STATIC)
     return app
 

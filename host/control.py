@@ -191,6 +191,146 @@ def type_text(text):
         _kbd.type(text)
 
 
+# ---------------------------------------------------------------- touch
+# Windows: real touchscreen input (InjectTouchInput), so taps, swipe-to-scroll, drag and
+# press-and-hold right-click behave exactly like a touchscreen laptop.
+# Elsewhere: emulated with the mouse (press, move, release).
+import threading as _threading
+import time as _time
+
+
+class _WinTouch:
+    DOWN, UPDATE, UP = 0x10000, 0x20000, 0x40000
+    INRANGE, INCONTACT, PRIMARY, CANCELED = 0x2, 0x4, 0x2000, 0x8000
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+        self.ctypes = ctypes
+
+        class POINTER_INFO(ctypes.Structure):
+            _fields_ = [("pointerType", ctypes.c_uint32), ("pointerId", ctypes.c_uint32),
+                        ("frameId", ctypes.c_uint32), ("pointerFlags", ctypes.c_uint32),
+                        ("sourceDevice", ctypes.c_void_p), ("hwndTarget", ctypes.c_void_p),
+                        ("ptPixelLocation", wintypes.POINT), ("ptHimetricLocation", wintypes.POINT),
+                        ("ptPixelLocationRaw", wintypes.POINT), ("ptHimetricLocationRaw", wintypes.POINT),
+                        ("dwTime", ctypes.c_uint32), ("historyCount", ctypes.c_uint32),
+                        ("InputData", ctypes.c_int32), ("dwKeyStates", ctypes.c_uint32),
+                        ("PerformanceCount", ctypes.c_uint64), ("ButtonChangeType", ctypes.c_int)]
+
+        class POINTER_TOUCH_INFO(ctypes.Structure):
+            _fields_ = [("pointerInfo", POINTER_INFO), ("touchFlags", ctypes.c_uint32),
+                        ("touchMask", ctypes.c_uint32), ("rcContact", wintypes.RECT),
+                        ("rcContactRaw", wintypes.RECT), ("orientation", ctypes.c_uint32),
+                        ("pressure", ctypes.c_uint32)]
+
+        self.Info = POINTER_TOUCH_INFO
+        self.user32 = ctypes.windll.user32
+        # one contact, default visual feedback (the little touch circles)
+        if not self.user32.InitializeTouchInjection(1, 0x1):
+            raise OSError("InitializeTouchInjection failed: %d" % ctypes.GetLastError())
+        self.active = False
+        self.pos = (0, 0)
+        self.last = 0.0
+
+    def _inject(self, flags, x, y):
+        info = self.Info()
+        pi = info.pointerInfo
+        pi.pointerType = 2  # PT_TOUCH
+        pi.pointerId = 0
+        pi.pointerFlags = flags | self.PRIMARY
+        pi.ptPixelLocation.x, pi.ptPixelLocation.y = int(x), int(y)
+        info.touchMask = 0x7  # contact area, orientation, pressure
+        info.rcContact.left, info.rcContact.right = int(x) - 2, int(x) + 2
+        info.rcContact.top, info.rcContact.bottom = int(y) - 2, int(y) + 2
+        info.orientation = 90
+        info.pressure = 32000
+        ok = self.user32.InjectTouchInput(1, self.ctypes.byref(info))
+        self.last = _time.monotonic()
+        if not ok:
+            raise OSError("InjectTouchInput failed: %d" % self.ctypes.GetLastError())
+
+    def event(self, action, x, y):
+        held = self.INRANGE | self.INCONTACT
+        if action == "down":
+            if self.active:  # a stale contact: lift it first
+                self._inject(self.UP, *self.pos)
+            self._inject(self.DOWN | held, x, y)
+            self.active, self.pos = True, (x, y)
+        elif action == "move" and self.active:
+            self._inject(self.UPDATE | held, x, y)
+            self.pos = (x, y)
+        elif action == "up" and self.active:
+            self._inject(self.UP, x, y)
+            self.active = False
+        elif action == "cancel" and self.active:
+            self._inject(self.UP | self.CANCELED, *self.pos)
+            self.active = False
+
+    def refresh(self):
+        # Windows cancels a touch that isn't reported for a while, so keep a held finger alive
+        if self.active and _time.monotonic() - self.last > 0.08:
+            self._inject(self.UPDATE | self.INRANGE | self.INCONTACT, *self.pos)
+
+
+class _MouseTouch:
+    def __init__(self):
+        self.active = False
+
+    def event(self, action, x, y):
+        if action == "down":
+            move_abs(x, y)
+            button("left", "down")
+            self.active = True
+        elif action == "move" and self.active:
+            move_abs(x, y)
+        elif action in ("up", "cancel") and self.active:
+            if action == "up":
+                move_abs(x, y)
+            button("left", "up")
+            self.active = False
+
+    def refresh(self):
+        pass
+
+
+_touch = None
+_touch_lock = _threading.Lock()
+
+
+def _touch_dev():
+    global _touch
+    with _touch_lock:
+        if _touch is None:
+            if SYSTEM == "Windows":
+                try:
+                    _touch = _WinTouch()
+                except Exception:
+                    _touch = _MouseTouch()
+            else:
+                _touch = _MouseTouch()
+        return _touch
+
+
+def touch_kind():
+    """'native' = real touchscreen input, 'mouse' = emulated with the mouse."""
+    return "native" if isinstance(_touch_dev(), _WinTouch) else "mouse"
+
+
+def touch(action, x, y):
+    _init()
+    _touch_dev().event(action, x, y)
+
+
+def touch_active():
+    return _touch is not None and _touch.active
+
+
+def touch_refresh():
+    if _touch is not None:
+        _touch.refresh()
+
+
 # ---------------------------------------------------------------- power
 POWER_COMMANDS = {
     "Windows": {

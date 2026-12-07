@@ -2,6 +2,11 @@ aiohttp>=3.9
 mss>=9.0
 Pillow>=10.0
 pynput>=1.7.6
+# hear the computer's sound on the phone (Windows and Linux)
+numpy
+soundcard; sys_platform != "darwin"
+# volume slider on Windows
+pycaw; sys_platform == "win32"
 # macOS only, enables the "Apps" (one window at a time) view:
 pyobjc-framework-Quartz; sys_platform == "darwin"
 # Windows only, needed for the optional unlock service (winservice.py):

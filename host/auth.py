@@ -95,3 +95,23 @@ class RateLimiter:
 
     def success(self, ip):
         self.failures.pop(ip, None)
+
+
+def make_signed(secret: str, data: dict, ttl: int) -> str:
+    """Short-lived signed link token carrying data (e.g. which file a download link is for)."""
+    payload = _b64(json.dumps({**data, "exp": int(time.time()) + ttl}).encode())
+    return payload + "." + _b64(hmac.new(secret.encode(), b"link:" + payload.encode(), hashlib.sha256).digest())
+
+
+def check_signed(secret: str, token: str):
+    if not token or "." not in token:
+        return None
+    payload, sig = token.rsplit(".", 1)
+    good = _b64(hmac.new(secret.encode(), b"link:" + payload.encode(), hashlib.sha256).digest())
+    if not hmac.compare_digest(sig, good):
+        return None
+    try:
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        return data if data.get("exp", 0) > time.time() else None
+    except Exception:
+        return None

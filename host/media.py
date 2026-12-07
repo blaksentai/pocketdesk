@@ -1,0 +1,335 @@
+"""Volume, media playback keys, clipboard, and streaming the computer's sound to the phone."""
+import asyncio
+import concurrent.futures
+import platform
+import re
+import shutil
+import subprocess
+import threading
+import warnings
+
+from aiohttp import WSMsgType, web
+
+import auth
+import control
+
+SYSTEM = platform.system()
+NO_WINDOW = 0x08000000 if SYSTEM == "Windows" else 0  # don't flash a console window
+
+
+def _run(cmd, inp=None):
+    r = subprocess.run(cmd, input=inp, capture_output=True, timeout=5, creationflags=NO_WINDOW)
+    if r.returncode != 0:
+        raise OSError((r.stderr or b"").decode(errors="replace").strip() or "command failed")
+    return r.stdout
+
+
+# ------------------------------------------------------------------ volume
+_com = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="audio-com")
+_endpoint = None
+
+
+def _win_endpoint():
+    global _endpoint
+    if _endpoint is None:
+        import comtypes
+        comtypes.CoInitialize()
+        from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+        speakers = AudioUtilities.GetSpeakers()
+        ev = getattr(speakers, "EndpointVolume", None)  # newer pycaw
+        if ev is None:
+            from ctypes import POINTER, cast
+            from comtypes import CLSCTX_ALL
+            ev = cast(speakers.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None), POINTER(IAudioEndpointVolume))
+        _endpoint = ev
+    return _endpoint
+
+
+def _get_volume():
+    if SYSTEM == "Windows":
+        ev = _win_endpoint()
+        return round(ev.GetMasterVolumeLevelScalar() * 100), bool(ev.GetMute())
+    if SYSTEM == "Darwin":
+        out = _run(["osascript", "-e", "get volume settings"]).decode()
+        vol = int(re.search(r"output volume:(\d+)", out).group(1))
+        return vol, "output muted:true" in out
+    if shutil.which("pactl"):
+        vol = int(re.search(r"(\d+)%", _run(["pactl", "get-sink-volume", "@DEFAULT_SINK@"]).decode()).group(1))
+        muted = "yes" in _run(["pactl", "get-sink-mute", "@DEFAULT_SINK@"]).decode()
+        return vol, muted
+    if shutil.which("amixer"):
+        out = _run(["amixer", "get", "Master"]).decode()
+        return int(re.search(r"\[(\d+)%\]", out).group(1)), "[off]" in out
+    raise OSError("No volume control found (install pulseaudio-utils or alsa-utils)")
+
+
+def _set_volume(level=None, mute=None):
+    if SYSTEM == "Windows":
+        ev = _win_endpoint()
+        if level is not None:
+            ev.SetMasterVolumeLevelScalar(max(0.0, min(1.0, level / 100)), None)
+        if mute is not None:
+            ev.SetMute(1 if mute else 0, None)
+    elif SYSTEM == "Darwin":
+        if level is not None:
+            _run(["osascript", "-e", f"set volume output volume {int(level)}"])
+        if mute is not None:
+            _run(["osascript", "-e", f"set volume output muted {'true' if mute else 'false'}"])
+    elif shutil.which("pactl"):
+        if level is not None:
+            _run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{int(level)}%"])
+        if mute is not None:
+            _run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1" if mute else "0"])
+    elif shutil.which("amixer"):
+        if level is not None:
+            _run(["amixer", "-q", "set", "Master", f"{int(level)}%"])
+        if mute is not None:
+            _run(["amixer", "-q", "set", "Master", "mute" if mute else "unmute"])
+    else:
+        raise OSError("No volume control found")
+    return _get_volume()
+
+
+def volume_supported():
+    if SYSTEM == "Windows":
+        try:
+            import pycaw  # noqa: F401
+            return True
+        except ImportError:
+            return False
+    return SYSTEM == "Darwin" or bool(shutil.which("pactl") or shutil.which("amixer"))
+
+
+# ------------------------------------------------------------------ clipboard
+def get_clipboard():
+    if SYSTEM == "Windows":
+        return _run(["powershell", "-NoProfile", "-Command",
+                     "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw"]).decode("utf-8").rstrip("\r\n")
+    if SYSTEM == "Darwin":
+        return _run(["pbpaste"]).decode("utf-8")
+    for cmd in (["wl-paste", "-n"], ["xclip", "-selection", "clipboard", "-o"], ["xsel", "-b", "-o"]):
+        if shutil.which(cmd[0]):
+            return _run(cmd).decode("utf-8")
+    raise OSError("No clipboard tool found (install xclip)")
+
+
+def set_clipboard(text):
+    data = text.encode("utf-8")
+    if SYSTEM == "Windows":
+        _run(["powershell", "-NoProfile", "-Command",
+              "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"], data)
+        return
+    if SYSTEM == "Darwin":
+        _run(["pbcopy"], data)
+        return
+    for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "-b", "-i"]):
+        if shutil.which(cmd[0]):
+            # xclip keeps running to serve the clipboard, so don't wait for it
+            p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            p.stdin.write(data)
+            p.stdin.close()
+            return
+    raise OSError("No clipboard tool found (install xclip)")
+
+
+def clipboard_supported():
+    if SYSTEM in ("Windows", "Darwin"):
+        return True
+    return any(shutil.which(c) for c in ("wl-copy", "xclip", "xsel"))
+
+
+# ------------------------------------------------------------------ sound streaming
+RATE = 24000          # samples per second sent to the phone (mono, 8-bit mu-law = 192 kbit/s)
+CAPTURE_RATE = 48000
+BLOCK = 1920          # 40 ms at 48 kHz
+
+
+def audio_supported():
+    if SYSTEM == "Darwin":
+        return False  # macOS has no built-in way to record what's playing
+    try:
+        import numpy  # noqa: F401
+        import soundcard  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _mulaw(x):
+    import numpy as np
+    x = np.clip(x, -1.0, 1.0)
+    y = np.sign(x) * np.log1p(255 * np.abs(x)) / np.log1p(255)
+    return ((y + 1) * 127.5).astype(np.uint8).tobytes()
+
+
+class AudioHub:
+    """One capture of the computer's output, shared by every listening phone."""
+
+    def __init__(self):
+        self.listeners = set()
+        self.lock = threading.Lock()
+        self.thread = None
+        self.error = None
+
+    def source(self):
+        import numpy as np
+        import soundcard as sc
+        warnings.filterwarnings("ignore", module="soundcard")
+        if SYSTEM == "Windows":
+            try:
+                import comtypes
+                comtypes.CoInitialize()
+            except Exception:
+                pass
+        mic = sc.get_microphone(id=str(sc.default_speaker().name), include_loopback=True)
+        with mic.recorder(samplerate=CAPTURE_RATE, channels=2, blocksize=BLOCK) as rec:
+            while self.listeners:
+                data = rec.record(numframes=BLOCK)
+                mono = data.mean(axis=1) if data.ndim == 2 else data
+                mono = mono[: len(mono) // 2 * 2].reshape(-1, 2).mean(axis=1)  # 48k -> 24k
+                yield _mulaw(mono.astype(np.float32))
+
+    def _run(self):
+        try:
+            for chunk in self.source():
+                with self.lock:
+                    targets = list(self.listeners)
+                for loop, q in targets:
+                    loop.call_soon_threadsafe(self._offer, q, chunk)
+        except Exception as e:
+            self.error = str(e)
+            with self.lock:
+                targets = list(self.listeners)
+            for loop, q in targets:
+                loop.call_soon_threadsafe(self._offer, q, None)
+        finally:
+            self.thread = None
+
+    @staticmethod
+    def _offer(q, chunk):
+        if q.qsize() > 25:  # phone fell behind (~1 s): drop instead of building up delay
+            return
+        q.put_nowait(chunk)
+
+    def add(self, item):
+        with self.lock:
+            self.listeners.add(item)
+            self.error = None
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._run, name="audio", daemon=True)
+                self.thread.start()
+
+    def remove(self, item):
+        with self.lock:
+            self.listeners.discard(item)
+
+
+HUB = AudioHub()
+
+
+# ------------------------------------------------------------------ HTTP
+MEDIA_KEYS = {"play_pause": "media_play_pause", "next": "media_next", "previous": "media_previous",
+              "mute": "media_volume_mute", "volume_up": "media_volume_up", "volume_down": "media_volume_down"}
+
+
+def setup(app, require_auth, cfg, log, run_input):
+    loop_exec = asyncio.get_event_loop
+
+    @require_auth
+    async def h_volume_get(request):
+        try:
+            vol, muted = await loop_exec().run_in_executor(_com, _get_volume)
+            return web.json_response({"volume": vol, "muted": muted})
+        except Exception as e:
+            return web.json_response({"error": str(e)}, status=400)
+
+    @require_auth
+    async def h_volume_set(request):
+        body = await request.json()
+        try:
+            vol, muted = await loop_exec().run_in_executor(_com, _set_volume, body.get("volume"), body.get("muted"))
+            return web.json_response({"volume": vol, "muted": muted})
+        except Exception as e:
+            return web.json_response({"error": str(e)}, status=400)
+
+    @require_auth
+    async def h_media(request):
+        key = MEDIA_KEYS.get((await request.json()).get("key"))
+        if not key:
+            return web.json_response({"error": "unknown media key"}, status=400)
+        try:
+            await run_input(control.key, key)
+        except Exception as e:
+            return web.json_response({"error": str(e)}, status=400)
+        return web.json_response({"ok": True})
+
+    @require_auth
+    async def h_clip_get(request):
+        try:
+            return web.json_response({"text": await asyncio.to_thread(get_clipboard)})
+        except Exception as e:
+            return web.json_response({"error": str(e)}, status=400)
+
+    @require_auth
+    async def h_clip_set(request):
+        text = str((await request.json()).get("text", ""))
+        try:
+            await asyncio.to_thread(set_clipboard, text)
+        except Exception as e:
+            return web.json_response({"error": str(e)}, status=400)
+        return web.json_response({"ok": True})
+
+    async def h_audio(request):
+        ws = web.WebSocketResponse(heartbeat=20)
+        await ws.prepare(request)
+        try:
+            first = await asyncio.wait_for(ws.receive_json(), timeout=10)
+        except Exception:
+            await ws.close(code=4001)
+            return ws
+        if not auth.check_token(cfg["secret"], first.get("token", "")):
+            await ws.close(code=4001)
+            return ws
+        if not audio_supported():
+            await ws.send_json({"t": "error", "msg": "Sound streaming isn't available on this computer"})
+            await ws.close()
+            return ws
+        q = asyncio.Queue()
+        item = (asyncio.get_running_loop(), q)
+        HUB.add(item)
+        await ws.send_json({"t": "audio", "rate": RATE, "codec": "mulaw", "channels": 1})
+        log.info("sound streaming to %s", request.remote)
+
+        async def drain():
+            async for _ in ws:  # just watch for the phone closing the socket
+                pass
+        watcher = asyncio.create_task(drain())
+        try:
+            while not ws.closed:
+                try:
+                    chunk = await asyncio.wait_for(q.get(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    continue  # silence: nothing is playing
+                if chunk is None:
+                    await ws.send_json({"t": "error", "msg": "Sound capture stopped: " + (HUB.error or "unknown error")})
+                    break
+                await ws.send_bytes(chunk)
+        except (ConnectionResetError, RuntimeError):
+            pass
+        finally:
+            watcher.cancel()
+            HUB.remove(item)
+            if not ws.closed:
+                await ws.close()
+        return ws
+
+    app.router.add_get("/api/volume", h_volume_get)
+    app.router.add_post("/api/volume", h_volume_set)
+    app.router.add_post("/api/media", h_media)
+    app.router.add_get("/api/clipboard", h_clip_get)
+    app.router.add_post("/api/clipboard", h_clip_set)
+    app.router.add_get("/audio", h_audio)
+
+
+def capabilities():
+    return {"volume": volume_supported(), "audio": audio_supported(), "clipboard": clipboard_supported()}

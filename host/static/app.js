@@ -93,7 +93,7 @@ $("loginForm").addEventListener("submit", async (e) => {
       try { await navigator.credentials.store(new PasswordCredential({ id: "PocketDesk", password: pw, name: "PocketDesk" })); } catch {}
     }
     $("password").value = "";
-    start();
+    start().then(handleShared);
   } catch (err) {
     $("loginError").textContent = err.message === "Failed to fetch" ? "Can't reach your computer." : err.message;
   }
@@ -169,7 +169,8 @@ function connect() {
   ws.onopen = () => {
     wsOpen = true;
     lastDimSent = wantedDim();
-    ws.send(JSON.stringify({ t: "auth", token, monitor: S.monitor, quality: S.quality, fps: S.fps, dim: lastDimSent }));
+    const video = store.get("videoMode", false);
+    ws.send(JSON.stringify({ t: "auth", token, monitor: S.monitor, quality: video ? "auto" : S.quality, fps: video ? 30 : S.fps, dim: lastDimSent }));
     setStatus(info.hostname, "ok");
   };
   ws.onmessage = onMessage;
@@ -300,7 +301,12 @@ function draw() {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = zoom > 1.5 ? "medium" : "high";
     ctx.drawImage(bitmap, ox, oy, view.width * s, view.height * s);
-    if (cursor) drawCursor(ox + cursor[0] * view.width * s, oy + cursor[1] * view.height * s);
+    if (cursor && S.mode === "trackpad") drawCursor(ox + cursor[0] * view.width * s, oy + cursor[1] * view.height * s);
+    if (ripple) {
+      const k = (performance.now() - ripple.t) / 350;
+      ctx.beginPath(); ctx.arc(ripple.x, ripple.y, 14 + 18 * k, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(76,141,255,${0.9 * (1 - k)})`; ctx.lineWidth = 3; ctx.stroke();
+    }
   });
 }
 function drawCursor(x, y) {
@@ -319,8 +325,10 @@ function drawCursor(x, y) {
 // ------------------------------------------------------------------ gestures
 // Trackpad mode: 1-finger drag = move pointer, tap = click, 2-finger tap = right-click,
 //   long-press then drag = click-and-drag, 2-finger drag = scroll, pinch = zoom.
-// Touch mode: tap = click where you tap, long-press = drag from there, 2-finger tap = right-click
-//   at that spot, 1-finger drag = pan (when zoomed), 2-finger drag = scroll, pinch = zoom.
+// Touch mode works like a touchscreen: one finger taps, drags and swipes directly on the PC
+//   (real touch input on Windows; press, drag, release with the mouse elsewhere), press-and-hold =
+//   right-click, 2-finger tap = right-click, pinch = zoom the view, 2-finger drag = pan the view
+//   when zoomed in (scroll the PC when not).
 const stage = $("stage");
 const pts = new Map();
 let g = null;   // current gesture
@@ -334,7 +342,22 @@ stage.addEventListener("pointerdown", (e) => {
   pts.set(e.pointerId, { ...p, sx: p.x, sy: p.y, lx: p.x, ly: p.y });
   $("status").classList.add("faded");
 
-  if (pts.size === 1) {
+  if (pts.size === 1 && S.mode === "touch") {
+    g = { kind: "tpend", t0: p.t, x0: p.x, y0: p.y, maxPts: 1 };
+    touchRipple(p.x, p.y);
+    if (nativeTouch()) {
+      // wait a moment before touching the PC, so the first finger of a pinch doesn't tap
+      g.start = setTimeout(() => { if (g && g.kind === "tpend") startTouch(g.x0, g.y0); }, 90);
+    } else {
+      g.long = setTimeout(() => {          // mouse emulation: press-and-hold = right-click
+        if (g && g.kind === "tpend") {
+          const [nx, ny] = toNorm(g.x0, g.y0);
+          send({ t: "btn", b: "right", a: "click", x: nx, y: ny });
+          g.kind = "done"; haptic(25);
+        }
+      }, 550);
+    }
+  } else if (pts.size === 1) {
     g = { kind: "pending", t0: p.t, x0: p.x, y0: p.y, maxPts: 1 };
     g.long = setTimeout(() => {
       if (g && g.kind === "pending") {
@@ -343,8 +366,9 @@ stage.addEventListener("pointerdown", (e) => {
         send({ t: "btn", b: "left", a: "down" });
       }
     }, LONG_MS);
-  } else if (pts.size === 2 && g && (g.kind === "pending" || g.kind === "move")) {
-    clearTimeout(g.long);
+  } else if (pts.size === 2 && g && ["pending", "move", "tpend", "touch", "done"].includes(g.kind)) {
+    clearTimeout(g.long); clearTimeout(g.start);
+    if (g.kind === "touch") send({ t: "touch", a: "cancel", x: 0, y: 0 });   // it's a 2-finger gesture after all
     const [a, b] = [...pts.values()];
     g = {
       kind: "two", t0: g.t0, maxPts: 2, moved: false,
@@ -365,6 +389,16 @@ stage.addEventListener("pointermove", (e) => {
   p0.lx = x; p0.ly = y; p0.lt = now; p0.x = x; p0.y = y;
 
   if (g.kind === "pending" && Math.hypot(x - g.x0, y - g.y0) > SLOP) { clearTimeout(g.long); g.kind = "move"; }
+  if (g.kind === "tpend" && Math.hypot(x - g.x0, y - g.y0) > SLOP) {
+    clearTimeout(g.long); clearTimeout(g.start);
+    startTouch(g.x0, g.y0);
+  }
+  if (g.kind === "touch") {
+    const [nx, ny] = toNorm(x, y);
+    send({ t: "touch", a: "move", x: nx, y: ny });
+    g.lx = x; g.ly = y;
+    return;
+  }
 
   if (g.kind === "move" || g.kind === "drag") {
     if (S.mode === "trackpad") {
@@ -390,6 +424,7 @@ stage.addEventListener("pointermove", (e) => {
       constrain(); draw();
     } else if (g.moved === "scroll") {
       const sdy = m.y - g.lastMid.y, sdx = m.x - g.lastMid.x; g.lastMid = m;
+      if (S.mode === "touch" && zoom > 1.01) { ox += sdx; oy += sdy; constrain(); draw(); return; }
       const dir = S.natural ? 1 : -1;
       g.scrollAcc += sdy * dir; g.scrollAccX += sdx * dir;
       const STEP = 22;
@@ -409,7 +444,19 @@ function endPointer(e) {
   if (!g) return;
   const dur = performance.now() - g.t0;
   if (pts.size > 0) return; // wait until all fingers are up
-  clearTimeout(g.long);
+  clearTimeout(g.long); clearTimeout(g.start);
+  if (g.kind === "tpend") {                       // a tap
+    const [nx, ny] = toNorm(g.x0, g.y0);
+    if (nativeTouch()) { send({ t: "touch", a: "down", x: nx, y: ny }); send({ t: "touch", a: "up", x: nx, y: ny }); }
+    else send({ t: "btn", b: "left", a: "click", x: nx, y: ny });
+    haptic(8); g = null; return;
+  }
+  if (g.kind === "touch") {
+    const [nx, ny] = toNorm(g.lx ?? p0.x, g.ly ?? p0.y);
+    send({ t: "touch", a: "up", x: nx, y: ny });
+    g = null; return;
+  }
+  if (g.kind === "done") { g = null; return; }
   if (g.kind === "pending" && dur < TAP_MS + 200) {
     if (S.mode === "trackpad") send({ t: "btn", b: "left", a: "click" });
     else { const [nx, ny] = toNorm(p0.x, p0.y); setLocalCursor(nx, ny); send({ t: "btn", b: "left", a: "click", x: nx, y: ny }); }
@@ -436,6 +483,19 @@ stage.addEventListener("contextmenu", (e) => e.preventDefault());
 // desktop browser convenience: wheel = scroll
 stage.addEventListener("wheel", (e) => { e.preventDefault(); send({ t: "scroll", dx: 0, dy: -Math.sign(e.deltaY) * 2 }); }, { passive: false });
 
+function nativeTouch() { return info && info.touch === "native"; }
+function startTouch(px, py) {
+  const [nx, ny] = toNorm(px, py);
+  send({ t: "touch", a: "down", x: nx, y: ny });
+  g.kind = "touch"; g.lx = px; g.ly = py;
+}
+let ripple = null;
+function touchRipple(x, y) { ripple = { x, y, t: performance.now() }; animateRipple(); }
+function animateRipple() {
+  draw();
+  if (ripple && performance.now() - ripple.t < 350) requestAnimationFrame(animateRipple);
+  else { ripple = null; draw(); }
+}
 let tapPlacedUntil = 0;  // touch mode: briefly trust where the finger put the pointer
 function setLocalCursor(nx, ny, absolute = true) {
   cursor = [nx, ny]; cursorLocalUntil = Date.now() + 400;
@@ -631,7 +691,7 @@ const tb = (act) => document.querySelector(`#toolbar [data-act="${act}"]`);
 document.querySelectorAll("#toolbar button").forEach((b) => b.addEventListener("click", () => {
   haptic(5);
   const act = b.dataset.act;
-  if (act === "mode") { save("mode", S.mode === "trackpad" ? "touch" : "trackpad"); updateModeBtn(); draw(); toast(S.mode === "trackpad" ? "Trackpad: drag to move the pointer, tap to click" : "Touch: tap exactly where you want to click"); }
+  if (act === "mode") { save("mode", S.mode === "trackpad" ? "touch" : "trackpad"); updateModeBtn(); draw(); toast(S.mode === "trackpad" ? "Trackpad: drag to move the pointer, tap to click" : "Touch: tap, drag and swipe right on the screen · hold to right-click · pinch to zoom"); }
   else if (act === "keyboard") toggleKeyboard();
   else if (act === "keys") {
     if (!$("keysBar").dataset.built) { buildKeys(); $("keysBar").dataset.built = 1; }
@@ -644,7 +704,7 @@ document.querySelectorAll("#toolbar button").forEach((b) => b.addEventListener("
   else if (act === "zoom") applyZoomPreset({ fit: "fill", fill: "follow", follow: "fit", custom: "fit" }[zoomPreset]);
   else if (act === "apps") openApps();
   else if (act === "power") openPower();
-  else if (act === "settings") openSettings();
+  else if (act === "settings") openSheet("sheet-more");
 }));
 function updateModeBtn() {
   const b = $("modeBtn");
@@ -840,8 +900,272 @@ $("wakeBtn").onclick = wakeHost;
 $("retryBtn").onclick = () => { $("offlineTitle").textContent = "Computer is offline"; start(); };
 $("offlineSettings").onclick = openSettings;
 
+// ------------------------------------------------------------------ More menu
+document.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => {
+  const w = b.dataset.open;
+  if (w === "files") openFiles();
+  else if (w === "media") openMedia();
+  else if (w === "clipboard") openSheet("sheet-clipboard");
+  else openSettings();
+}));
+const fmtSize = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB"
+  : n < 1073741824 ? (n / 1048576).toFixed(1) + " MB" : (n / 1073741824).toFixed(2) + " GB";
+
+// ------------------------------------------------------------------ files
+let curDir = null, destDir = null, inboxDir = null;
+async function openFiles() {
+  openSheet("sheet-files");
+  try {
+    const d = await api("/api/files/places");
+    inboxDir = d.inbox;
+    if (!destDir) setDest(d.inbox, d.inbox.split(/[\\/]/).filter(Boolean).slice(-2).join(" › "));
+    const chips = $("placeChips"); chips.innerHTML = "";
+    for (const p of d.places) {
+      const c = el("button", "chip", p.name);
+      c.onclick = () => browse(p.path);
+      chips.appendChild(c);
+    }
+    if (!curDir) browse(d.inbox); else browse(curDir);
+  } catch (e) { $("fileList").innerHTML = `<p class="error">${e.message}</p>`; }
+}
+function setDest(path, label) { destDir = path; $("destName").textContent = label || path; }
+async function browse(path) {
+  const list = $("fileList");
+  list.innerHTML = '<p class="muted small">Loading…</p>';
+  try {
+    const d = await api("/api/files/list?path=" + encodeURIComponent(path));
+    curDir = d.path;
+    $("curPath").textContent = d.path;
+    $("upDir").disabled = !d.parent;
+    $("upDir").onclick = () => d.parent && browse(d.parent);
+    list.innerHTML = "";
+    if (!d.items.length) list.innerHTML = '<p class="muted small">This folder is empty.</p>';
+    for (const it of d.items.slice(0, 500)) {
+      const b = el("button");
+      b.appendChild(el("span", "ic", it.dir ? "📁" : fileIcon(it.name)));
+      const meta = el("span", "meta");
+      meta.appendChild(el("b", null, it.name));
+      meta.appendChild(el("span", null, it.dir ? "Folder" : `${fmtSize(it.size)} · ${new Date(it.mtime * 1000).toLocaleDateString()}`));
+      b.appendChild(meta);
+      b.onclick = () => it.dir ? browse(it.path) : fileActions(it);
+      list.appendChild(b);
+    }
+    if (d.items.length > 500) list.appendChild(el("p", "muted small", `…and ${d.items.length - 500} more`));
+  } catch (e) { list.innerHTML = `<p class="error">${e.message}</p>`; }
+}
+function fileIcon(n) {
+  const x = n.split(".").pop().toLowerCase();
+  if (["jpg", "jpeg", "png", "gif", "heic", "webp", "bmp"].includes(x)) return "🖼";
+  if (["mp4", "mov", "mkv", "avi", "webm"].includes(x)) return "🎬";
+  if (["mp3", "wav", "flac", "m4a", "aac", "ogg"].includes(x)) return "🎵";
+  if (["pdf"].includes(x)) return "📕";
+  if (["zip", "rar", "7z"].includes(x)) return "🗜";
+  if (["doc", "docx", "txt", "rtf", "odt", "md"].includes(x)) return "📄";
+  if (["xls", "xlsx", "csv"].includes(x)) return "📊";
+  return "📄";
+}
+$("destHere").onclick = () => { if (curDir) { setDest(curDir); toast("Files will be sent to " + curDir); } };
+
+function fileActions(it) {
+  openSheet("sheet-fileaction");
+  $("faName").textContent = it.name;
+  $("faInfo").textContent = `${fmtSize(it.size)} · ${it.path}`;
+  $("faShare").classList.toggle("hidden", !(navigator.canShare && it.size < 60 * 1048576));
+  $("faDownload").onclick = async () => {
+    try {
+      const d = await api("/api/files/link", { method: "POST", body: JSON.stringify({ path: it.path }) });
+      const a = document.createElement("a"); a.href = d.url; a.download = d.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      toast("Downloading " + d.name);
+    } catch (e) { toast(e.message); }
+  };
+  $("faShare").onclick = async () => {
+    try {
+      toast("Getting the file…");
+      const d = await api("/api/files/link", { method: "POST", body: JSON.stringify({ path: it.path }) });
+      const blob = await (await fetch(d.url)).blob();
+      const file = new File([blob], d.name, { type: blob.type || "application/octet-stream" });
+      if (!navigator.canShare({ files: [file] })) throw new Error("Your phone can't share this kind of file");
+      await navigator.share({ files: [file], title: d.name });
+    } catch (e) { if (e.name !== "AbortError") toast(e.message); }
+  };
+  $("faOpen").onclick = async () => {
+    try { await api("/api/files/open", { method: "POST", body: JSON.stringify({ path: it.path }) }); toast("Opened on your PC"); closeSheets(); }
+    catch (e) { toast(e.message); }
+  };
+}
+
+function uploadFile(file, dir) {
+  return new Promise((resolve) => {
+    const row = el("div", "upl");
+    const label = el("div", null, `${file.name} · ${fmtSize(file.size)}`);
+    const bar = el("div", "bar"); const fill = el("i"); bar.appendChild(fill);
+    row.appendChild(label); row.appendChild(bar);
+    $("uploads").prepend(row);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/files/upload?dir=${encodeURIComponent(dir || "")}&name=${encodeURIComponent(file.name)}`);
+    xhr.setRequestHeader("Authorization", "Bearer " + token);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) fill.style.width = (100 * e.loaded / e.total).toFixed(0) + "%"; };
+    xhr.onload = () => {
+      let d = {}; try { d = JSON.parse(xhr.responseText); } catch {}
+      if (xhr.status === 200) {
+        row.classList.add("done"); fill.style.width = "100%";
+        label.textContent = `✓ ${file.name} → ${d.path}`;
+        const open = el("button", "link small", "Open on PC");
+        open.onclick = () => api("/api/files/open", { method: "POST", body: JSON.stringify({ path: d.path }) })
+          .then(() => toast("Opened on your PC")).catch((e) => toast(e.message));
+        row.appendChild(open);
+        resolve(d.path);
+      } else { row.classList.add("fail"); label.textContent = `✗ ${file.name}: ${d.error || xhr.statusText}`; resolve(null); }
+    };
+    xhr.onerror = () => { row.classList.add("fail"); label.textContent = `✗ ${file.name}: connection lost`; resolve(null); };
+    xhr.send(file);
+  });
+}
+async function uploadAll(files, dir) {
+  let ok = 0;
+  for (const f of files) if (await uploadFile(f, dir)) ok++;
+  if (files.length) toast(`${ok} of ${files.length} sent to your PC`);
+  if (curDir && curDir === (dir || inboxDir)) browse(curDir);
+}
+$("fileInput").onchange = (e) => { uploadAll([...e.target.files], destDir); e.target.value = ""; };
+$("camInput").onchange = (e) => { uploadAll([...e.target.files], destDir); e.target.value = ""; };
+
+// ------------------------------------------------------------------ share from other apps (Android share sheet)
+async function handleShared() {
+  if (!new URLSearchParams(location.search).has("shared") || !token) return;
+  history.replaceState(null, "", location.pathname);
+  try {
+    const cache = await caches.open("pocketdesk-share");
+    const res = await cache.match("/shared-data");
+    if (!res) return;
+    const data = await res.json();
+    const files = [];
+    for (let i = 0; i < (data.files || 0); i++) {
+      const r = await cache.match("/shared-file-" + i);
+      if (r) files.push(new File([await r.blob()], decodeURIComponent(r.headers.get("X-Name") || "shared-" + i), { type: r.headers.get("Content-Type") || "" }));
+    }
+    await Promise.all((await cache.keys()).map((k) => cache.delete(k)));
+    const text = [data.title, data.text, data.url].filter(Boolean).join("\n").trim();
+    if (files.length) { await openFiles(); await uploadAll(files, null); }
+    else if (text) {
+      const link = (data.url || (text.match(/https?:\/\/\S+/) || [])[0]);
+      await api("/api/clipboard", { method: "POST", body: JSON.stringify({ text }) });
+      openSheet("sheet-clipboard"); $("clipText").value = text;
+      toast(link ? "Link copied to the PC's clipboard" : "Copied to the PC's clipboard");
+    }
+  } catch (e) { toast("Couldn't receive the shared item: " + e.message); }
+}
+
+// ------------------------------------------------------------------ clipboard
+$("clipGet").onclick = async () => {
+  try { const d = await api("/api/clipboard"); $("clipText").value = d.text; toast(d.text ? "Got the PC's clipboard" : "The PC's clipboard is empty"); }
+  catch (e) { toast(e.message); }
+};
+$("clipSend").onclick = async () => {
+  try { await api("/api/clipboard", { method: "POST", body: JSON.stringify({ text: $("clipText").value }) }); toast("On the PC's clipboard ✓"); haptic(10); }
+  catch (e) { toast(e.message); }
+};
+$("clipPastePhone").onclick = async () => {
+  try { $("clipText").value = await navigator.clipboard.readText(); }
+  catch { toast("Long-press the box and choose Paste"); $("clipText").focus(); }
+};
+$("clipCopyPhone").onclick = async () => {
+  try { await navigator.clipboard.writeText($("clipText").value); toast("Copied to your phone ✓"); }
+  catch { $("clipText").select(); toast("Long-press the text and choose Copy"); }
+};
+
+// ------------------------------------------------------------------ media, volume, sound
+async function openMedia() {
+  openSheet("sheet-media");
+  const caps = info.media || {};
+  $("volBox").classList.toggle("hidden", !caps.volume);
+  $("soundRow").classList.toggle("hidden", !caps.audio);
+  $("soundNote").textContent = caps.audio
+    ? "Uses about 1.5 MB per minute. On iPhone, turn the ring/silent switch off."
+    : info.platform === "Darwin" ? "macOS doesn't let apps capture its sound, so this isn't available on a Mac."
+    : "Install the 'soundcard' package on the PC to hear its sound here.";
+  $("setSound").checked = !!audio;
+  $("setVideo").checked = !!store.get("videoMode", false);
+  if (caps.volume) refreshVolume();
+}
+document.querySelectorAll("[data-media]").forEach((b) => b.onclick = async () => {
+  haptic(10);
+  try { await api("/api/media", { method: "POST", body: JSON.stringify({ key: b.dataset.media }) }); }
+  catch (e) { toast(e.message); }
+});
+function showVolume(d) {
+  $("volume").value = d.volume; $("volText").textContent = d.muted ? "muted" : d.volume + "%";
+  $("muteBtn").textContent = d.muted ? "🔇" : "🔊";
+  $("muteBtn").dataset.muted = d.muted ? "1" : "";
+}
+async function refreshVolume() { try { showVolume(await api("/api/volume")); } catch (e) { $("volText").textContent = "?"; } }
+let volTimer = null;
+$("volume").oninput = (e) => {
+  $("volText").textContent = e.target.value + "%";
+  clearTimeout(volTimer);
+  volTimer = setTimeout(async () => {
+    try { showVolume(await api("/api/volume", { method: "POST", body: JSON.stringify({ volume: +e.target.value, muted: false }) })); }
+    catch (err) { toast(err.message); }
+  }, 120);
+};
+$("muteBtn").onclick = async () => {
+  try { showVolume(await api("/api/volume", { method: "POST", body: JSON.stringify({ muted: !$("muteBtn").dataset.muted }) })); }
+  catch (e) { toast(e.message); }
+};
+$("setVideo").onchange = (e) => {
+  store.set("videoMode", e.target.checked);
+  send({ t: "cfg", fps: e.target.checked ? 30 : S.fps, quality: e.target.checked ? "auto" : S.quality });
+  toast(e.target.checked ? "Video mode on: 30 frames per second" : "Video mode off");
+};
+
+// Sound: 8-bit mu-law mono from the PC, played through Web Audio with a small buffer
+let audio = null;
+const MULAW = (() => {
+  const t = new Float32Array(256), k = Math.log1p(255);
+  for (let i = 0; i < 256; i++) { const y = i / 127.5 - 1; t[i] = Math.sign(y) * Math.expm1(Math.abs(y) * k) / 255; }
+  return t;
+})();
+function startSound() {
+  if (audio) return;
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  const ctx = new Ctx();
+  ctx.resume();  // allowed because this runs from a tap
+  const a = { ctx, ws: null, next: 0, rate: 24000 };
+  audio = a;
+  const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/audio";
+  const ws = new WebSocket(url); ws.binaryType = "arraybuffer"; a.ws = ws;
+  ws.onopen = () => ws.send(JSON.stringify({ token }));
+  ws.onmessage = (ev) => {
+    if (typeof ev.data === "string") {
+      const m = JSON.parse(ev.data);
+      if (m.t === "audio") { a.rate = m.rate; toast("🎧 Playing your PC's sound"); }
+      else if (m.t === "error") { toast(m.msg, 4000); stopSound(); $("setSound").checked = false; }
+      return;
+    }
+    const bytes = new Uint8Array(ev.data);
+    const buf = ctx.createBuffer(1, bytes.length, a.rate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < bytes.length; i++) ch[i] = MULAW[bytes[i]];
+    const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
+    const now = ctx.currentTime;
+    // keep ~150 ms of buffer; if we've drifted too far behind or ahead, resync
+    if (a.next < now + 0.05 || a.next > now + 0.6) a.next = now + 0.15;
+    src.start(a.next);
+    a.next += buf.duration;
+  };
+  ws.onclose = () => { if (audio === a) { audio = null; $("setSound").checked = false; } };
+}
+function stopSound() {
+  if (!audio) return;
+  const a = audio; audio = null;
+  try { a.ws.close(); } catch {}
+  try { a.ctx.close(); } catch {}
+}
+$("setSound").onchange = (e) => e.target.checked ? startSound() : stopSound();
+
 // ------------------------------------------------------------------ PWA
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
 
-start();
+start().then(handleShared);
 })();
