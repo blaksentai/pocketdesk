@@ -58,10 +58,17 @@ function show(id) {
   for (const s of ["login", "offline", "viewer"]) $(s).classList.toggle("hidden", s !== id);
 }
 async function api(path, opts = {}) {
-  const r = await fetch(path, {
-    ...opts,
-    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token, ...(opts.headers || {}) },
-  });
+  const ctl = new AbortController();
+  const timer = opts.timeout && setTimeout(() => ctl.abort(), opts.timeout);
+  let r;
+  try {
+    r = await fetch(path, {
+      ...opts, signal: ctl.signal,
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token, ...(opts.headers || {}) },
+    });
+  } catch (e) {
+    throw new Error(ctl.signal.aborted ? "Your computer didn't answer in time. Try again." : "Can't reach your computer.");
+  } finally { clearTimeout(timer); }
   if (r.status === 401 && path !== "/api/login") { setToken(""); if (ws) { ws.onclose = null; ws.close(); } start(); throw new Error("Signed out"); }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || r.statusText);
@@ -852,12 +859,12 @@ function showUpdate(d) {
 async function refreshUpdate() {
   $("updState").textContent = "Checking GitHub…";
   $("updApply").classList.add("hidden");
-  try { showUpdate(await api("/api/update")); } catch (e) { $("updState").textContent = e.message; }
+  try { showUpdate(await api("/api/update", { timeout: 45000 })); } catch (e) { $("updState").textContent = e.message; }
 }
 $("updCheck").onclick = refreshUpdate;
 async function saveUpdToken(t) {
   $("updState").textContent = "Checking GitHub…";
-  try { showUpdate(await api("/api/update", { method: "POST", body: JSON.stringify({ token: t }) })); $("updToken").value = ""; }
+  try { showUpdate(await api("/api/update", { method: "POST", body: JSON.stringify({ token: t }), timeout: 45000 })); $("updToken").value = ""; }
   catch (e) { $("updState").textContent = e.message; }
 }
 $("updTokenSave").onclick = () => { const t = $("updToken").value.trim(); if (t) saveUpdToken(t); };
@@ -866,7 +873,7 @@ $("updApply").onclick = async () => {
   $("updApply").disabled = true;
   $("updState").textContent = "Downloading and installing… (this can take a minute)";
   try {
-    await api("/api/update/apply", { method: "POST", body: "{}" });
+    await api("/api/update/apply", { method: "POST", body: "{}", timeout: 600000 });
   } catch (e) { $("updState").textContent = e.message; $("updApply").disabled = false; return; }
   $("updState").textContent = "Installed. PocketDesk is restarting…";
   await new Promise((r) => setTimeout(r, 4000));
@@ -881,7 +888,7 @@ $("updApply").onclick = async () => {
 async function updateNudge() {
   if (Date.now() - store.get("updChecked", 0) < 86400000) return;
   try {
-    const d = await api("/api/update");
+    const d = await api("/api/update", { timeout: 45000 });
     store.set("updChecked", Date.now());
     if (d.available && d.installed) toast("A PocketDesk update is available: More › Settings › Updates", 5000);
   } catch {}

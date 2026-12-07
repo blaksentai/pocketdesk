@@ -49,7 +49,7 @@ def installed():
         return None
 
 
-def _get(cfg, url, accept="application/vnd.github+json", timeout=20):
+def _get(cfg, url, accept="application/vnd.github+json", timeout=15):
     req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "PocketDesk-updater"})
     if cfg.get("github_token") and url.startswith("https://api.github.com/"):
         # unredirected: the download redirects to another host, which gets a one-time link instead
@@ -178,9 +178,19 @@ def restart():
 def setup(app, require_auth, cfg):
     busy = asyncio.Lock()
 
+    async def checked():
+        # name lookups and some network setups can stall past urllib's own timeout: answer anyway
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(status, cfg), 30)
+        except asyncio.TimeoutError:
+            log.warning("update check: no answer from GitHub within 30 s")
+            return {"installed": installed(), "has_token": bool(cfg.get("github_token")),
+                    "error": "Your computer didn't hear back from GitHub within 30 seconds. Check its "
+                             "internet connection (or a firewall/antivirus blocking Python), then try again."}
+
     @require_auth
     async def h_status(request):
-        return web.json_response(await asyncio.to_thread(status, cfg))
+        return web.json_response(await checked())
 
     @require_auth
     async def h_token(request):
@@ -192,7 +202,7 @@ def setup(app, require_auth, cfg):
             disk.pop("github_token", None)
             cfg.pop("github_token", None)
         auth.save_config(disk)
-        return web.json_response(await asyncio.to_thread(status, cfg))
+        return web.json_response(await checked())
 
     @require_auth
     async def h_apply(request):
