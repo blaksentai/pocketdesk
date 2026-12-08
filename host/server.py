@@ -342,7 +342,9 @@ class Session:
         self.cpu_dim = 1920     # largest picture this computer can encode in time (adjusted live)
         self.video_mode = False  # watching: favour smoothness over the lowest delay
         self.input_at = 0.0       # when the phone last sent a touch, click or key
+        self.q_late = self.q_n = 0  # frames the phone saw delayed on the network / reported on
         self.late_n = self.ack_n = 0
+        self.q_late = self.q_n = 0
         self.load_change = 0.0
         self.last_encoder = None
         self.stats_at = 0.0
@@ -351,8 +353,12 @@ class Session:
         v = self.view
         return v["left"] + nx * v["width"], v["top"] + ny * v["height"]
 
-    def on_ack(self, n=1):
+    def on_ack(self, n=1, q=None):
         now = time.monotonic()
+        if q is not None:  # the phone's measure of time spent on the network (not on this computer)
+            self.q_n += 1
+            if q / 1000 > (0.15 if self.video_mode else 0.08):
+                self.q_late += 1
         sample = None
         for _ in range(min(n, len(self.inflight))):
             sample = now - self.inflight.popleft()
@@ -396,6 +402,12 @@ class Session:
             return
         late = self.late_n / self.ack_n                 # share of frames that arrived delayed
         stalled = self.waited / span                    # share of time we couldn't send
+        if self.q_n >= 10:
+            # The phone says how long frames sat on the network. Confirmations also come back late
+            # when this computer is too busy to read them, and lowering the quality doesn't help that.
+            late = self.q_late / self.q_n
+            if late < 0.2:
+                stalled = 0.0  # waiting, but not for the network
         ceiling = self.br_ceiling[0] if now < self.br_ceiling[1] else self.br_cap
         if late > 0.5 or stalled > 0.15:  # waiting 15%+ of the time: the link is full (a Wi-Fi spike is < 8%)
             self.br_ceiling = (int(self.vstate["bitrate"] * 0.9), now + 30)  # don't retry this level soon
@@ -530,6 +542,7 @@ class Session:
                     packets, (w, h, codec) = frame
                     for data, key in packets:
                         await self.ws.send_json({**common, "fmt": "h264", "key": key, "codec": codec, "w": w, "h": h,
+                                                 "st": round(time.monotonic() * 1000),  # sent now
                                                  "kbps": self.vstate["bitrate"] // 1000})
                         await self.ws.send_bytes(data)
                         self.inflight.append(time.monotonic())
@@ -549,7 +562,8 @@ class Session:
         if t in ("touch", "move", "rel", "btn", "scroll", "scroll.smooth", "text") or (t == "key" and "k" in m):
             self.input_at = time.monotonic()  # someone's interacting: favour quick response over smoothing
         if t == "ack":
-            self.on_ack(int(m.get("n", 1)))
+            q = m.get("q")
+            self.on_ack(int(m.get("n", 1)), float(q) if isinstance(q, (int, float)) else None)
         elif t == "key" and "k" not in m:  # the phone's decoder needs a fresh start
             self.vstate["force_key"] = True
         elif t == "cfg":

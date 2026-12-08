@@ -222,7 +222,7 @@ function resetDecoder() {
 function handleVideo(m, data) {
   const codec = m.codec || "avc1.640028";
   if (!decoder || decCodec !== codec || decoder.state === "closed") {
-    if (!m.key) { send({ t: "ack" }); askKey(); return; }  // can only start from a keyframe
+    if (!m.key) { send({ t: "ack", q: m.q }); askKey(); return; }  // can only start from a keyframe
     resetDecoder();
     decoder = new VideoDecoder({
       output: onVideoFrame,
@@ -238,7 +238,7 @@ function handleVideo(m, data) {
 }
 function onVideoFrame(frame) {
   const m = decMeta.shift();
-  send({ t: "ack" });  // confirmed once decoded, so the PC never gets ahead of what this phone can decode
+  send({ t: "ack", q: m ? m.q : null });  // confirmed once decoded, so the PC never gets ahead of what this phone can decode
   if (store.get("videoMode", false) && m && m.ts) { bufferFrame(frame, m); return; }
   flushPlayout();
   showFrame(frame, m);
@@ -314,15 +314,31 @@ function showStreamInfo() {
   const size = m.size ? `${m.size[0]}×${m.size[1]}` : "";
   el.textContent = `Now: H.264 ${size} at up to ${m.fps} fps, encoded by ${ENCODERS[m.encoder] || m.encoder || "…"}, ` +
     `captured with ${m.capture === "dxgi" ? "DXGI" : "GDI"} · capture ${m.cap_ms} ms + encode ${m.enc_ms} ms${m.scale_ms != null ? ` (resize ${m.scale_ms}${CONVS[m.conv] || ""})` : ""} per frame · ` +
-    `${(m.kbps / 1000).toFixed(1)} Mbit/s · ${fpsShown} fps arriving` +
+    `${(m.kbps / 1000).toFixed(1)} Mbit/s · ${fpsShown} fps arriving · network delay ${Math.round(netDelay)} ms` +
     (m.cpu != null ? ` · computer's processor ${m.cpu}% busy` +
       (m.own_cpu != null ? ` (PocketDesk ${m.own_cpu}%, everything else ${Math.max(0, m.cpu - m.own_cpu)}%)` : "") : "");
+}
+// How long frames spend on the network: arrival time minus the PC's send time, less the smallest
+// such gap in the last 10 s (that absorbs the two clocks' difference). Measured here so a busy PC,
+// slow to read confirmations, isn't mistaken for a congested connection.
+const transits = [];
+let netDelay = 0;
+function networkDelay(m) {
+  if (m.st == null) return null;
+  const now = performance.now(), tr = now - m.st;
+  transits.push([now, tr]);
+  while (transits.length && transits[0][0] < now - 10000) transits.shift();
+  let base = Infinity;
+  for (const x of transits) base = Math.min(base, x[1]);
+  const q = Math.max(0, tr - base);
+  netDelay = 0.9 * netDelay + 0.1 * q;
+  return Math.round(q);
 }
 async function onMessage(ev) {
   if (typeof ev.data !== "string") {
     const m = meta; meta = null;
     if (!m) return;
-    if (m.fmt === "h264") { handleVideo(m, ev.data); return; }
+    if (m.fmt === "h264") { m.q = networkDelay(m); handleVideo(m, ev.data); return; }
     const id = ++jpegSeq;
     try {
       const bmp = await createImageBitmap(new Blob([ev.data], { type: "image/jpeg" }));
