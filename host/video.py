@@ -33,6 +33,36 @@ _chosen = None          # encoder that worked
 _broken = set()         # encoders that failed on this computer
 _lock = threading.Lock()
 
+# Encoders found slow are remembered for a week (so a later driver update gets another try)
+SLOW_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".slow_encoders.json")
+
+
+def _load_slow():
+    try:
+        import json
+        with open(SLOW_FILE, encoding="utf-8") as f:
+            return {k for k, t in json.load(f).items() if time.time() - t < 7 * 86400}
+    except Exception:
+        return set()
+
+
+def _remember_slow(name):
+    try:
+        import json
+        try:
+            with open(SLOW_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = {}
+        data[name] = time.time()
+        with open(SLOW_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+    except OSError:
+        pass
+
+
+_broken |= _load_slow()
+
 
 def _options(name, fps, bitrate):
     br = str(int(bitrate))
@@ -79,6 +109,8 @@ class Encoder:
         self.ctx, self.name = self._open()
         self.pix_fmt = self.ctx.pix_fmt
         self.force_key = True
+        self.times = []         # encode times of recent frames
+        self.too_slow = False   # set when a graphics-chip encoder turns out slower than the CPU would be
 
     def _make(self, name):
         ctx = av.CodecContext.create(name, "w")
@@ -128,6 +160,7 @@ class Encoder:
 
     def encode(self, bgra):
         """bgra: HxWx4 uint8 array of any size (scaled here). Returns [(bytes, is_key)]."""
+        t0 = time.monotonic()
         frame = av.VideoFrame.from_ndarray(bgra, format="bgra")
         frame = frame.reformat(width=self.width, height=self.height, format=self.pix_fmt,
                                interpolation="BILINEAR")
@@ -144,11 +177,30 @@ class Encoder:
                     data = bytes(self.ctx.extradata) + data  # SPS/PPS kept separately: put them in front
                 self.codec = _codec_string(data) or self.codec
             out.append((data, key))
+        self._check_speed(time.monotonic() - t0)
         return out
+
+    def _check_speed(self, dt):
+        """Some graphics drivers make their encoder far slower than advertised (we've seen 200 ms a
+        frame). Measure it: if it's slower than x264 on the CPU would be, use the next encoder."""
+        if self.name == "libx264" or self.too_slow:
+            return
+        self.times.append(dt)
+        if len(self.times) < 25:
+            return
+        recent = sorted(self.times[-20:])
+        median = recent[len(recent) // 2]
+        limit = 0.012 + 0.020 * (self.width * self.height) / (1920 * 1080)  # roughly x264's speed
+        if median > limit:
+            log.warning("video encoder %s is slow here (%.0f ms per frame): trying the next one", self.name, median * 1000)
+            self.too_slow = True
+        self.times = self.times[-20:]
 
     def fail(self):
         """This encoder broke mid-stream (e.g. the graphics driver reset): don't use it again."""
         global _chosen
+        if self.too_slow:
+            _remember_slow(self.name)
         with _lock:
             if self.name != "libx264":
                 _broken.add(self.name)

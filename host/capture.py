@@ -198,8 +198,11 @@ def _grab_video(monitor_index, region, max_dim, state):
         if enc:
             enc.close()
         enc = state["enc"] = video.Encoder(w, h, state["fps"], state["bitrate"])
+        if enc.name != state.get("encoder"):
+            state.pop("enc_ms", None)  # new encoder: start its timing afresh
     if force:
         enc.force_key = True
+    t1 = time.monotonic()  # time the encoding only, not starting an encoder
     try:
         packets = enc.encode(np.ascontiguousarray(arr))
     except Exception:
@@ -208,6 +211,10 @@ def _grab_video(monitor_index, region, max_dim, state):
         raise
     t2 = time.monotonic()
     state["enc_ms"] = 0.8 * state.get("enc_ms", (t2 - t1) * 1000) + 0.2 * (t2 - t1) * 1000
+    if enc.too_slow:  # this frame still goes out; the next one uses the next encoder in line
+        enc.fail()
+        state["enc"] = None
+        state["force_key"] = True
     state["encoder"], state["size"] = enc.name, (w, h)
     return packets, (w, h, enc.codec), view
 

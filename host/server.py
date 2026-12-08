@@ -303,6 +303,7 @@ class Session:
         self.video_mode = False  # watching: favour smoothness over the lowest delay
         self.late_n = self.ack_n = 0
         self.load_change = 0.0
+        self.last_encoder = None
         self.stats_at = 0.0
 
     def to_abs(self, nx, ny):
@@ -379,6 +380,10 @@ class Session:
         if not encoded:
             return
         now = time.monotonic()
+        if self.vstate.get("encoder") != self.last_encoder:  # a different encoder: judge it afresh
+            self.last_encoder = self.vstate.get("encoder")
+            self.cpu_dim, self.load_change = 1920, now
+            return
         work = (self.vstate.get("cap_ms", 0) + self.vstate.get("enc_ms", 0)) / 1000
         budget = 1.0 / min(self.fps, 30)  # shrink to protect 30 fps, not to chase 60
         size = max(self.vstate.get("size", (self.cpu_dim, 0)))
