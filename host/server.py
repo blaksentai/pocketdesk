@@ -342,6 +342,7 @@ class Session:
         self.cpu_dim = 1920     # largest picture this computer can encode in time (adjusted live)
         self.video_mode = False  # watching: favour smoothness over the lowest delay
         self.input_at = 0.0       # when the phone last sent a touch, click or key
+        self.user_locked, self.lock_check = False, 0.0
         self.q_late = self.q_n = 0  # frames the phone saw delayed on the network / reported on
         self.late_n = self.ack_n = 0
         self.q_late = self.q_n = 0
@@ -482,6 +483,12 @@ class Session:
             if self.codec == "h264":
                 self.adapt_bitrate()
             t0 = time.monotonic()
+            if t0 - self.lock_check > 1.0:  # tell the phone when the lock screen is up (it can't be seen from here)
+                self.lock_check = t0
+                lk = await asyncio.to_thread(winsignin.user_session_locked)
+                if lk != self.user_locked:
+                    self.user_locked = lk
+                    await self.ws.send_json({"t": "lockstate", "locked": lk})
             if self.window_id and t0 - self.last_region_check > 1.0:
                 self.last_region_check = t0
                 w = await asyncio.to_thread(windows.get, self.window_id)
@@ -519,7 +526,7 @@ class Session:
                         loop, self.monitor, self.region, self.dim, self.quality, self.last_hash)
             except Exception as e:  # display asleep, locked, etc.
                 log.debug("capture failed: %s", e)
-                if self.codec == "h264":
+                if self.codec == "h264" and not self.user_locked:  # expected while locked: not a video problem
                     self.video_errors += 1
                     if self.video_errors >= 5:  # video keeps failing: go back to pictures
                         log.warning("video streaming failed (%s): using pictures", e)

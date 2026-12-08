@@ -155,6 +155,19 @@ def sync_desktop():
     return name, True
 
 
+def user_session_locked():
+    """Without the unlock service: is the lock screen (or a UAC prompt) showing? Windows puts those
+    on a protected desktop that ordinary programs can't open, see or send input to."""
+    if not IS_WIN or SYSTEM_MODE:
+        return False
+    u32 = ctypes.windll.user32
+    h = u32.OpenInputDesktop(0, False, 0x0100)  # DESKTOP_SWITCHDESKTOP
+    if not h:
+        return True
+    u32.CloseDesktop(h)
+    return False
+
+
 def is_locked_desktop(name):
     return bool(name) and name.lower() != "default"
 

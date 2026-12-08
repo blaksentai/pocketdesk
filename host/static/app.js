@@ -355,6 +355,7 @@ async function onMessage(ev) {
   const m = JSON.parse(ev.data);
   if (m.t === "frame") meta = m;
   else if (m.t === "cursor") { if (!(Date.now() < tapPlacedUntil) && applyServerCursor(m.cursor, m.seq)) { followCursor(); draw(); } }
+  else if (m.t === "lockstate") setLocked(m.locked);
   else if (m.t === "codec") { streamCodec = m.codec; if (m.codec !== "h264") resetDecoder(); }
   else if (m.t === "stats") { lastStats = m; showStreamInfo(); }
   else if (m.t === "window_closed") { setWindowMode(null); toast("That window was closed"); }
@@ -805,7 +806,12 @@ function setLocked(v) {
   if (v === locked) return;
   locked = v;
   $("lockBar").classList.toggle("hidden", !v);
-  if (v) $("unlockBtn").textContent = info && info.signin && info.signin.saved ? "Unlock" : "Save password to unlock";
+  if (!v) return;
+  const service = info && info.unlock_service;
+  $("lockText").textContent = service ? "🔒 Your computer is locked" :
+    "🔒 Your computer is locked. Windows doesn't let PocketDesk see or use the lock screen without the unlock service.";
+  $("unlockBtn").textContent = !service ? "How to set it up" :
+    info.signin && info.signin.saved ? "Unlock" : "Save password to unlock";
 }
 async function typeSavedPassword(unlock) {
   if (!info.signin || !info.signin.saved) { openSettings(); $("osUser").focus(); toast("Save your computer's password first"); return; }
@@ -814,7 +820,14 @@ async function typeSavedPassword(unlock) {
     toast(unlock ? "Unlocking…" : "Password typed"); haptic(12);
   } catch (e) { toast(e.message); }
 }
-$("unlockBtn").onclick = () => typeSavedPassword(true);
+$("unlockBtn").onclick = () => {
+  if (info && info.unlock_service) { typeSavedPassword(true); return; }
+  alert("To unlock your computer from your phone, PocketDesk needs its unlock service.\n\n" +
+    "On the computer (in person this once): run install-windows.bat again, press Enter to keep your " +
+    "settings, and answer Y to \"Also let PocketDesk unlock the Windows lock screen\".\n\n" +
+    "Then, in Settings > Windows sign-in, save your account password (not your PIN). After that, " +
+    "the Unlock button here types it for you.");
+};
 
 async function refreshSignin() {
   try {
