@@ -299,6 +299,9 @@ class Session:
         self.br_ceiling = (0, 0.0)  # (bitrate, until): a level that just proved too much for the link
         self.last_br_change = time.monotonic()
         self.video_errors = 0
+        self.cpu_dim = 1920     # largest picture this computer can encode in time (adjusted live)
+        self.load_change = 0.0
+        self.stats_at = 0.0
 
     def to_abs(self, nx, ny):
         v = self.view
@@ -357,7 +360,34 @@ class Session:
         # at low bitrates a smaller picture stays sharper than a big blurry one
         br = self.vstate["bitrate"]
         cap = 2560 if br >= 4_000_000 else 1920 if br >= 2_000_000 else 1600 if br >= 1_200_000 else 1280 if br >= 700_000 else 960
-        return min(self.dim, cap)
+        return min(self.dim, cap, self.cpu_dim)
+
+    def adapt_load(self, encoded):
+        """If capturing + encoding takes longer than a frame lasts, the computer can't keep up:
+        send a smaller picture rather than fewer frames. Grow back when there's room."""
+        if not encoded:
+            return
+        now = time.monotonic()
+        work = (self.vstate.get("cap_ms", 0) + self.vstate.get("enc_ms", 0)) / 1000
+        budget = 1.0 / min(self.fps, 30)  # shrink to protect 30 fps, not to chase 60
+        size = max(self.vstate.get("size", (self.cpu_dim, 0)))
+        if work > 0.9 * budget and now - self.load_change > 1.5 and size > 960:
+            self.cpu_dim = max(960, int(size * 0.85))
+            self.load_change = now
+        elif work < 0.5 * budget and now - self.load_change > 5 and self.cpu_dim < 2560:
+            self.cpu_dim = min(2560, int(self.cpu_dim * 1.15))
+            self.load_change = now
+
+    async def send_stats(self):
+        now = time.monotonic()
+        if now - self.stats_at < 2:
+            return
+        self.stats_at = now
+        v = self.vstate
+        await self.ws.send_json({"t": "stats", "codec": self.codec, "encoder": v.get("encoder"),
+                                 "capture": v.get("capture"), "cap_ms": round(v.get("cap_ms", 0)),
+                                 "enc_ms": round(v.get("enc_ms", 0)), "size": v.get("size"),
+                                 "kbps": v["bitrate"] // 1000, "fps": self.fps})
 
     async def stream(self):
         loop = asyncio.get_running_loop()
@@ -392,10 +422,16 @@ class Session:
             try:
                 if self.codec == "h264":
                     self.vstate["fps"] = self.fps
-                    packets, size, view, digest = await capture.grab_video(
-                        loop, self.monitor, self.region, self.video_dim(), self.last_hash, self.vstate)
+                    if self.last_hash is None:   # settings changed: send a fresh picture
+                        self.vstate["force_key"] = True
+                        self.last_hash = True
+                    packets, size, view = await capture.grab_video(
+                        loop, self.monitor, self.region, self.video_dim(), self.vstate)
+                    digest = True
                     frame = (packets, size) if packets else None
                     self.video_errors = 0
+                    self.adapt_load(bool(packets))
+                    await self.send_stats()
                 else:
                     frame, view, digest = await capture.grab(
                         loop, self.monitor, self.region, self.dim, self.quality, self.last_hash)
@@ -501,7 +537,10 @@ class Session:
                 control.move_abs(*self.to_abs(m["x"], m["y"]))
             control.button(m.get("b", "left"), m.get("a", "click"), m.get("n", 1))
         elif t == "scroll":
-            control.scroll(m.get("dx", 0), m.get("dy", 0))
+            if m.get("smooth"):
+                control.scroll_smooth(float(m.get("dx", 0)), float(m.get("dy", 0)))
+            else:
+                control.scroll(m.get("dx", 0), m.get("dy", 0))
         elif t == "key":
             control.key(m["k"], m.get("a", "press"), m.get("mods", []))
         elif t == "text":

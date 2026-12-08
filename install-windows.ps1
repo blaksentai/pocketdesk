@@ -82,6 +82,15 @@ $pyw = Join-Path (Split-Path $py) "pythonw.exe"
 if (-not (Test-Path $pyw)) { $pyw = $py }
 
 Native { & $py -m pip install --disable-pip-version-check --upgrade -r (Join-Path $HostDir "requirements.txt") qrcode }
+if ($LASTEXITCODE -ne 0) {
+    # one package failing stops pip installing any of them: try them one at a time
+    Write-Host "    Retrying packages one at a time..."
+    foreach ($line in Get-Content (Join-Path $HostDir "requirements.txt")) {
+        $req = ($line -split "#")[0].Trim()
+        if ($req) { Native { & $py -m pip install --disable-pip-version-check --upgrade $req } }
+    }
+    Native { & $py -m pip install --disable-pip-version-check qrcode }
+}
 if ($LASTEXITCODE -ne 0) { Fail "Installing Python packages failed (see the messages above)." }
 Ok "packages installed"
 

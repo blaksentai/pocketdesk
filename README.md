@@ -25,7 +25,7 @@ PocketDesk is a small remote desktop app you host yourself. A lightweight agent 
 | | |
 |---|---|
 | **Mobile-adapted view** | **Fit** shows the whole screen. **Fill** fills your phone's screen. **Zoom** magnifies and follows the pointer so text is readable. You can also pinch to zoom anywhere. **Apps** maximizes one window and crops the stream to it, so a desktop app fills your phone like a mobile app. |
-| **Two input modes** | **Trackpad**: drag to move the pointer, tap to click. **Touch**: use the screen like a touchscreen laptop. Tap, swipe to scroll, drag things, and press-and-hold to right-click. On Windows this is real touch input. |
+| **Two input modes** | **Trackpad**: drag to move the pointer, tap to click. **Touch**: use the screen like your phone. Tap to click, swipe to scroll (flicks keep gliding), long-press then drag to select text or move things, and long-press to right-click. On Windows, taps are real touch input. |
 | **Files and photos** | Send photos straight from your phone's **camera** or gallery, or any file, to the PC. Browse the PC's folders, save files to your phone, **share** them to WhatsApp, email and other apps, or open them on the PC. On Android, PocketDesk appears in the **Share** menu of every app. |
 | **Media and sound** | Play/pause, next and previous for whatever's playing (Spotify, YouTube, Netflix…), a **volume** slider and mute. **Hear the PC's sound on your phone** on Windows and Linux, at about 1.5 MB per minute. **Video mode** streams at up to 60 fps for watching. |
 | **Clipboard** | Copy text on the phone and paste it on the PC, or the other way round. Links shared to PocketDesk land on the PC's clipboard. |
@@ -164,8 +164,9 @@ Once it's running you can see and unlock the lock screen, approve UAC prompts, a
 | Tap | Left-click at the pointer | Left-click where you tap |
 | Two-finger tap | Right-click | Right-click where you tap |
 | Three-finger tap | Middle-click | Middle-click |
-| One-finger drag | Move the pointer | Pan around (when zoomed) |
-| Long-press, then drag | Click-and-drag (select text, move windows) | Click-and-drag from that spot |
+| One-finger drag | Move the pointer | Swipe to scroll (flick to keep gliding); pans the view when zoomed in |
+| Long-press, then drag | Click-and-drag (select text, move windows) | Click-and-drag from that spot (select text, move things) |
+| Long-press, then let go | | Right-click (Copy, Paste and other menus) |
 | Two-finger drag | Scroll | Scroll |
 | Pinch | Zoom the view | Zoom the view |
 

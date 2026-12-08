@@ -84,6 +84,47 @@ def scroll(dx, dy):
     _mouse.scroll(int(dx), int(dy))
 
 
+_wheel_frac = [0.0, 0.0]
+
+
+def scroll_smooth(dx, dy):
+    """Scroll by fractions of a wheel notch, for finger-following swipes. Windows takes steps as
+    small as 1/120 of a notch; elsewhere whole notches are sent as the fractions add up."""
+    _init()
+    unit = 120 if SYSTEM == "Windows" else 1
+    _wheel_frac[0] += dx * unit
+    _wheel_frac[1] += dy * unit
+    nx, ny = int(_wheel_frac[0]), int(_wheel_frac[1])
+    _wheel_frac[0] -= nx
+    _wheel_frac[1] -= ny
+    if not (nx or ny):
+        return
+    if SYSTEM == "Windows":
+        _win_wheel(nx, ny)
+    else:
+        _mouse.scroll(nx, ny)
+
+
+def _win_wheel(dx, dy):
+    import ctypes
+    from ctypes import wintypes
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", ctypes.c_int32),
+                    ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_void_p)]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("mi", MOUSEINPUT)]  # MOUSEINPUT is the largest union member
+
+    events = []
+    if dy:
+        events.append(INPUT(type=0, mi=MOUSEINPUT(mouseData=int(dy), dwFlags=0x0800)))   # MOUSEEVENTF_WHEEL
+    if dx:
+        events.append(INPUT(type=0, mi=MOUSEINPUT(mouseData=int(dx), dwFlags=0x01000)))  # MOUSEEVENTF_HWHEEL
+    arr = (INPUT * len(events))(*events)
+    ctypes.windll.user32.SendInput(len(events), arr, ctypes.sizeof(INPUT))
+
+
 class _XTestKeyboard:
     """Linux/X11: inject keys with the XTest extension. pynput falls back to
     XSendEvent for ordinary characters, which some apps (xterm, many games) ignore."""

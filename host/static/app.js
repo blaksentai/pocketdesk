@@ -244,7 +244,18 @@ function applyFrameMeta(m) {
   frames++; lastRtt = m.rtt;
 }
 
-let jpegSeq = 0, jpegShown = 0;
+let jpegSeq = 0, jpegShown = 0, lastStats = null;
+const ENCODERS = { h264_nvenc: "NVIDIA graphics", h264_qsv: "Intel graphics (Quick Sync)", h264_amf: "AMD graphics",
+  h264_mf: "Windows Media Foundation", h264_videotoolbox: "Apple VideoToolbox", libx264: "the processor (x264)" };
+function showStreamInfo() {
+  const el = $("streamInfo"), m = lastStats;
+  if (!el) return;
+  if (!m || m.codec !== "h264") { el.textContent = streamCodec === "h264" ? "" : "Now: pictures (JPEG)."; return; }
+  const size = m.size ? `${m.size[0]}×${m.size[1]}` : "";
+  el.textContent = `Now: H.264 ${size} at up to ${m.fps} fps, encoded by ${ENCODERS[m.encoder] || m.encoder || "…"}, ` +
+    `captured with ${m.capture === "dxgi" ? "DXGI" : "GDI"} · capture ${m.cap_ms} ms + encode ${m.enc_ms} ms per frame · ` +
+    `${(m.kbps / 1000).toFixed(1)} Mbit/s · ${fpsShown} fps arriving`;
+}
 async function onMessage(ev) {
   if (typeof ev.data !== "string") {
     const m = meta; meta = null;
@@ -267,6 +278,7 @@ async function onMessage(ev) {
   if (m.t === "frame") meta = m;
   else if (m.t === "cursor") { if (!(Date.now() < tapPlacedUntil) && applyServerCursor(m.cursor, m.seq)) { followCursor(); draw(); } }
   else if (m.t === "codec") { streamCodec = m.codec; if (m.codec !== "h264") resetDecoder(); }
+  else if (m.t === "stats") { lastStats = m; showStreamInfo(); }
   else if (m.t === "window_closed") { setWindowMode(null); toast("That window was closed"); }
   else if (m.t === "error") toast(m.msg);
 }
@@ -402,20 +414,12 @@ stage.addEventListener("pointerdown", (e) => {
   $("status").classList.add("faded");
 
   if (pts.size === 1 && S.mode === "touch") {
+    // Like a phone: tap = click, swipe = scroll (with momentum), long-press then drag = select or
+    // move things, long-press and let go = right-click.
+    stopFling();
     g = { kind: "tpend", t0: p.t, x0: p.x, y0: p.y, maxPts: 1 };
     touchRipple(p.x, p.y);
-    if (nativeTouch()) {
-      // wait a moment before touching the PC, so the first finger of a pinch doesn't tap
-      g.start = setTimeout(() => { if (g && g.kind === "tpend") startTouch(g.x0, g.y0); }, 90);
-    } else {
-      g.long = setTimeout(() => {          // mouse emulation: press-and-hold = right-click
-        if (g && g.kind === "tpend") {
-          const [nx, ny] = toNorm(g.x0, g.y0);
-          send({ t: "btn", b: "right", a: "click", x: nx, y: ny });
-          g.kind = "done"; haptic(25);
-        }
-      }, 550);
-    }
+    g.long = setTimeout(() => { if (g && g.kind === "tpend") { g.kind = "hold"; haptic(25); touchRipple(g.x0, g.y0); } }, LONG_MS);
   } else if (pts.size === 1) {
     g = { kind: "pending", t0: p.t, x0: p.x, y0: p.y, maxPts: 1 };
     g.long = setTimeout(() => {
@@ -425,9 +429,8 @@ stage.addEventListener("pointerdown", (e) => {
         send({ t: "btn", b: "left", a: "down" });
       }
     }, LONG_MS);
-  } else if (pts.size === 2 && g && ["pending", "move", "tpend", "touch", "done"].includes(g.kind)) {
+  } else if (pts.size === 2 && g && ["pending", "move", "tpend", "swipe", "hold", "done"].includes(g.kind)) {
     clearTimeout(g.long); clearTimeout(g.start);
-    if (g.kind === "touch") send({ t: "touch", a: "cancel", x: 0, y: 0 });   // it's a 2-finger gesture after all
     const [a, b] = [...pts.values()];
     g = {
       kind: "two", t0: g.t0, maxPts: 2, moved: false,
@@ -449,16 +452,24 @@ stage.addEventListener("pointermove", (e) => {
 
   if (g.kind === "pending" && Math.hypot(x - g.x0, y - g.y0) > SLOP) { clearTimeout(g.long); g.kind = "move"; }
   if (g.kind === "tpend" && Math.hypot(x - g.x0, y - g.y0) > SLOP) {
-    clearTimeout(g.long); clearTimeout(g.start);
-    startTouch(g.x0, g.y0);
+    clearTimeout(g.long);
+    if (zoom > 1.01) g.kind = "pan";               // zoomed in: one finger moves around the picture
+    else {                                          // swipe: scroll what's under the finger
+      g.kind = "swipe"; g.axis = Math.abs(x - g.x0) > 2 * Math.abs(y - g.y0) ? "x" : "y"; g.samples = [];
+      const [nx, ny] = toNorm(g.x0, g.y0); send({ t: "move", x: nx, y: ny });
+    }
   }
-  if (g.kind === "touch") {
-    const [nx, ny] = toNorm(x, y);
-    send({ t: "touch", a: "move", x: nx, y: ny });
-    g.lx = x; g.ly = y;
+  if (g.kind === "hold" && Math.hypot(x - g.x0, y - g.y0) > SLOP) {  // long-press then drag
+    const [nx, ny] = toNorm(g.x0, g.y0);
+    setLocalCursor(nx, ny); send({ t: "move", x: nx, y: ny }); send({ t: "btn", b: "left", a: "down" });
+    g.kind = "drag";
+  }
+  if (g.kind === "swipe") {
+    swipeScroll(g.axis === "x" ? dx : 0, g.axis === "y" ? dy : 0);
+    g.samples.push({ t: now, dx, dy }); while (g.samples.length && now - g.samples[0].t > 100) g.samples.shift();
     return;
   }
-
+  if (g.kind === "pan") { ox += dx; oy += dy; constrain(); draw(); return; }
   if (g.kind === "move" || g.kind === "drag") {
     if (S.mode === "trackpad") {
       relMove(dx, dy, dt);
@@ -483,7 +494,6 @@ stage.addEventListener("pointermove", (e) => {
       constrain(); draw();
     } else if (g.moved === "scroll") {
       const sdy = m.y - g.lastMid.y, sdx = m.x - g.lastMid.x; g.lastMid = m;
-      if (S.mode === "touch" && zoom > 1.01) { ox += sdx; oy += sdy; constrain(); draw(); return; }
       const dir = S.natural ? 1 : -1;
       g.scrollAcc += sdy * dir; g.scrollAccX += sdx * dir;
       const STEP = 22;
@@ -510,11 +520,20 @@ function endPointer(e) {
     else send({ t: "btn", b: "left", a: "click", x: nx, y: ny });
     haptic(8); g = null; return;
   }
-  if (g.kind === "touch") {
-    const [nx, ny] = toNorm(g.lx ?? p0.x, g.ly ?? p0.y);
-    send({ t: "touch", a: "up", x: nx, y: ny });
+  if (g.kind === "hold") {                        // long-press and let go: right-click (Copy, Paste…)
+    const [nx, ny] = toNorm(g.x0, g.y0); setLocalCursor(nx, ny);
+    send({ t: "btn", b: "right", a: "click", x: nx, y: ny });
     g = null; return;
   }
+  if (g.kind === "swipe") {                       // keep gliding after a flick, like a phone
+    const ss = g.samples, span = ss.length ? performance.now() - ss[0].t : 0;
+    if (span > 0 && performance.now() - ss[ss.length - 1].t < 60) {
+      const vx = ss.reduce((a, q) => a + q.dx, 0) / span, vy = ss.reduce((a, q) => a + q.dy, 0) / span;
+      if (Math.hypot(vx, vy) > 0.35) fling(g.axis === "x" ? vx : 0, g.axis === "y" ? vy : 0);
+    }
+    g = null; return;
+  }
+  if (g.kind === "pan") { g = null; return; }
   if (g.kind === "done") { g = null; return; }
   if (g.kind === "pending" && dur < TAP_MS + 200) {
     if (S.mode === "trackpad") send({ t: "btn", b: "left", a: "click" });
@@ -543,11 +562,30 @@ stage.addEventListener("contextmenu", (e) => e.preventDefault());
 stage.addEventListener("wheel", (e) => { e.preventDefault(); send({ t: "scroll", dx: 0, dy: -Math.sign(e.deltaY) * 2 }); }, { passive: false });
 
 function nativeTouch() { return info && info.touch === "native"; }
-function startTouch(px, py) {
-  const [nx, ny] = toNorm(px, py);
-  send({ t: "touch", a: "down", x: nx, y: ny });
-  g.kind = "touch"; g.lx = px; g.ly = py;
+// Finger movement -> wheel notches, so the page moves about as far as the finger did.
+// (One notch scrolls roughly 100 pixels of the PC's screen.)
+let swipeAcc = { x: 0, y: 0 };
+function swipeScroll(dx, dy) {
+  const pxPerNotch = clamp(100 * scale(), 6, 60);
+  swipeAcc.x += -dx / pxPerNotch; swipeAcc.y += dy / pxPerNotch;   // phones scroll "naturally"
+  if (Math.abs(swipeAcc.x) >= 0.05 || Math.abs(swipeAcc.y) >= 0.05) {
+    send({ t: "scroll", dx: +swipeAcc.x.toFixed(3), dy: +swipeAcc.y.toFixed(3), smooth: true });
+    swipeAcc = { x: 0, y: 0 };
+  }
 }
+let flingRaf = 0;
+function fling(vx, vy) {
+  let last = performance.now();
+  const step = (now) => {
+    const dt = Math.min(50, now - last); last = now;
+    const k = Math.pow(0.996, dt);                 // friction
+    vx *= k; vy *= k;
+    swipeScroll(vx * dt, vy * dt);
+    flingRaf = Math.hypot(vx, vy) > 0.03 ? requestAnimationFrame(step) : 0;
+  };
+  flingRaf = requestAnimationFrame(step);
+}
+function stopFling() { if (flingRaf) cancelAnimationFrame(flingRaf); flingRaf = 0; swipeAcc = { x: 0, y: 0 }; }
 let ripple = null;
 function touchRipple(x, y) { ripple = { x, y, t: performance.now() }; animateRipple(); }
 function animateRipple() {
@@ -750,7 +788,7 @@ const tb = (act) => document.querySelector(`#toolbar [data-act="${act}"]`);
 document.querySelectorAll("#toolbar button").forEach((b) => b.addEventListener("click", () => {
   haptic(5);
   const act = b.dataset.act;
-  if (act === "mode") { save("mode", S.mode === "trackpad" ? "touch" : "trackpad"); updateModeBtn(); draw(); toast(S.mode === "trackpad" ? "Trackpad: drag to move the pointer, tap to click" : "Touch: tap, drag and swipe right on the screen · hold to right-click · pinch to zoom"); }
+  if (act === "mode") { save("mode", S.mode === "trackpad" ? "touch" : "trackpad"); updateModeBtn(); draw(); toast(S.mode === "trackpad" ? "Trackpad: drag to move the pointer, tap to click" : "Touch: tap to click · swipe to scroll · hold, then drag to select · hold to right-click"); }
   else if (act === "keyboard") toggleKeyboard();
   else if (act === "keys") {
     if (!$("keysBar").dataset.built) { buildKeys(); $("keysBar").dataset.built = 1; }
@@ -886,6 +924,7 @@ function openSettings() {
   $("setQuality").value = String(S.quality);
   $("setFps").value = String(S.fps);
   $("setEngine").value = store.get("engine", "video");
+  showStreamInfo();
   $("setSpeed").value = S.speed;
   $("setNatural").checked = S.natural;
   $("setRelay").value = S.relay;
@@ -1268,14 +1307,23 @@ function startSound() {
   audio = a;
   const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/audio";
   const ws = new WebSocket(url); ws.binaryType = "arraybuffer"; a.ws = ws;
+  soundState("Connecting…");
   ws.onopen = () => ws.send(JSON.stringify({ token }));
+  a.got = 0;
+  a.check = setInterval(() => {   // connected but nothing arriving: say why it might be
+    if (audio !== a) { clearInterval(a.check); return; }
+    soundState(a.got ? "🎧 Playing your PC's sound." :
+      "Connected, but no sound is coming from the PC. Is something playing? If the PC is muted, Windows may be sending silence; turn its volume down instead.");
+    a.got = 0;
+  }, 4000);
   ws.onmessage = (ev) => {
     if (typeof ev.data === "string") {
       const m = JSON.parse(ev.data);
-      if (m.t === "audio") { a.rate = m.rate; toast("🎧 Playing your PC's sound"); }
-      else if (m.t === "error") { toast(m.msg, 4000); stopSound(); $("setSound").checked = false; }
+      if (m.t === "audio") { a.rate = m.rate; toast("🎧 Playing your PC's sound"); soundState("🎧 Connected. Waiting for sound…"); }
+      else if (m.t === "error") { toast(m.msg, 6000); soundState("⚠ " + m.msg); stopSound(true); $("setSound").checked = false; }
       return;
     }
+    a.got++;
     const bytes = new Uint8Array(ev.data);
     const buf = ctx.createBuffer(1, bytes.length, a.rate);
     const ch = buf.getChannelData(0);
@@ -1287,15 +1335,25 @@ function startSound() {
     src.start(a.next);
     a.next += buf.duration;
   };
-  ws.onclose = () => { if (audio === a) { audio = null; $("setSound").checked = false; } };
+  ws.onclose = () => { if (audio === a) { audio = null; clearInterval(a.check); $("setSound").checked = false; soundState("Sound stopped (connection closed). Turn it on again."); } };
 }
-function stopSound() {
+function stopSound(keepMessage) {
   if (!audio) return;
   const a = audio; audio = null;
+  clearInterval(a.check);
   try { a.ws.close(); } catch {}
   try { a.ctx.close(); } catch {}
+  if (!keepMessage) soundState("");
 }
-$("setSound").onchange = (e) => e.target.checked ? startSound() : stopSound();
+function soundState(text) { $("soundState").textContent = text; }
+$("setSound").onchange = (e) => {
+  store.set("sound", e.target.checked);
+  e.target.checked ? startSound() : stopSound();
+};
+// Sound was on last time: start it again at the first tap (phones only allow sound after a tap)
+stage.addEventListener("pointerdown", () => {
+  if (store.get("sound", false) && !audio && info && info.media && info.media.audio) { $("setSound").checked = true; startSound(); }
+}, { capture: true });
 
 // ------------------------------------------------------------------ PWA
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});

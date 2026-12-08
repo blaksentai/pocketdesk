@@ -144,10 +144,15 @@ def apply(cfg):
         py = sys.executable
         if os.path.basename(py).lower() == "pythonw.exe":
             py = os.path.join(os.path.dirname(py), "python.exe")
-        r = subprocess.run([py, "-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", req_path],
-                           capture_output=True, timeout=900, creationflags=NO_WINDOW)
+        pip = [py, "-m", "pip", "install", "--disable-pip-version-check", "-q"]
+        r = subprocess.run(pip + ["-r", req_path], capture_output=True, timeout=900, creationflags=NO_WINDOW)
         if r.returncode != 0:
+            # one package failing stops pip installing any of them: try them one at a time
             log.warning("pip after update: %s", (r.stderr or b"").decode(errors="replace")[-2000:])
+            for line in open(req_path, encoding="utf-8").read().splitlines():
+                line = line.split("#", 1)[0].strip()
+                if line:
+                    subprocess.run(pip + [line], capture_output=True, timeout=600, creationflags=NO_WINDOW)
 
     with open(VERSION_FILE, "w", encoding="utf-8") as f:
         json.dump({**new, "updated": int(time.time())}, f)
