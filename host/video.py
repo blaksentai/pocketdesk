@@ -31,6 +31,7 @@ else:
     CANDIDATES = ["libx264"]
 
 _chosen = None          # encoder that worked
+_x264_fast = False      # x264 couldn't keep up at its normal setting here: use its fastest one
 _broken = set()         # encoders that failed on this computer
 _lock = threading.Lock()
 
@@ -69,11 +70,11 @@ def _options(name, fps, bitrate):
     br = str(int(bitrate))
     buf = str(int(bitrate / 2))  # half a second of buffer: keeps delay low
     if name == "libx264":
-        return {"preset": "superfast", "tune": "zerolatency", "profile": "high",
-                "crf": "23", "maxrate": br, "bufsize": buf, "bf": "0", "rc-lookahead": "0",
+        return {"preset": "ultrafast" if _x264_fast else "superfast", "tune": "zerolatency", "profile": "high",
+                "crf": "20", "maxrate": br, "bufsize": buf, "bf": "0", "rc-lookahead": "0",
                 "threads": str(min(8, max(2, (os.cpu_count() or 4) // 2)))}
     if name == "h264_nvenc":
-        return {"preset": "p3", "tune": "ll", "rc": "vbr", "cq": "23", "maxrate": br, "bufsize": buf,
+        return {"preset": "p3", "tune": "ll", "rc": "vbr", "cq": "21", "maxrate": br, "bufsize": buf,
                 "bf": "0", "zerolatency": "1", "delay": "0", "rc-lookahead": "0", "profile": "high"}
     if name == "h264_qsv":
         return {"preset": "veryfast", "async_depth": "1", "bf": "0", "look_ahead": "0",
@@ -112,6 +113,8 @@ class Encoder:
         self.force_key = True
         self.times = []         # encode times of recent frames
         self.too_slow = False   # set when a graphics-chip encoder turns out slower than the CPU would be
+        self.reopen = False     # set when x264 should start again at its fastest setting
+        self.label = "libx264-fast" if self.name == "libx264" and _x264_fast else self.name
 
     def _make(self, name):
         ctx = av.CodecContext.create(name, "w")
@@ -171,8 +174,10 @@ class Encoder:
         """bgra: HxWx4 uint8 array of any size (scaled here). Returns [(bytes, is_key)]."""
         t0 = time.monotonic()
         frame = av.VideoFrame.from_ndarray(bgra, format="bgra")
+        # AREA averages every source pixel when shrinking: sharper text and no shimmer, and it's
+        # cheaper than BILINEAR, which skips pixels when shrinking by 2x or more
         frame = frame.reformat(width=self.width, height=self.height, format=self.pix_fmt,
-                               interpolation="BILINEAR")
+                               interpolation="AREA" if bgra.shape[1] > self.width else "BICUBIC")
         frame.pts = int((time.monotonic() - self.t0) * 1000)
         if self.force_key:
             frame.pict_type = av.video.frame.PictureType.I
@@ -192,13 +197,22 @@ class Encoder:
     def _check_speed(self, dt):
         """Some graphics drivers make their encoder far slower than advertised (we've seen 200 ms a
         frame). Measure it: if it's slower than x264 on the CPU would be, use the next encoder."""
-        if self.name == "libx264" or self.too_slow:
+        global _x264_fast
+        if self.too_slow or self.reopen or (self.name == "libx264" and _x264_fast):
             return
         self.times.append(dt)
         if len(self.times) < 25:
             return
         recent = sorted(self.times[-20:])
         median = recent[len(recent) // 2]
+        if self.name == "libx264":
+            # half a frame (at up to 30 fps) for encoding leaves the rest for capturing the screen
+            if median > 0.5 / min(self.fps, 30):
+                log.warning("x264 takes %.0f ms per frame here: switching to its fastest setting", median * 1000)
+                _x264_fast = True
+                self.reopen = True
+            self.times = self.times[-20:]
+            return
         limit = 0.012 + 0.020 * (self.width * self.height) / (1920 * 1080)  # roughly x264's speed
         if median > limit:
             log.warning("video encoder %s is slow here (%.0f ms per frame): trying the next one", self.name, median * 1000)

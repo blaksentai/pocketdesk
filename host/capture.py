@@ -211,7 +211,7 @@ def _grab_video(monitor_index, region, max_dim, state):
         if enc:
             enc.close()
         enc = state["enc"] = video.Encoder(w, h, state["fps"], state["bitrate"])
-        if enc.name != state.get("encoder"):
+        if enc.label != state.get("encoder"):
             state.pop("enc_ms", None)  # new encoder: start its timing afresh
     if force:
         enc.force_key = True
@@ -228,7 +228,11 @@ def _grab_video(monitor_index, region, max_dim, state):
         enc.fail()
         state["enc"] = None
         state["force_key"] = True
-    state["encoder"], state["size"] = enc.name, (w, h)
+    if enc.reopen:  # x264 moves to its fastest setting from the next frame
+        enc.close()
+        state["enc"] = None
+        state["force_key"] = True
+    state["encoder"], state["size"] = enc.label, (w, h)
     return packets, (w, h, enc.codec), view
 
 

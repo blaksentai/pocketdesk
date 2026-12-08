@@ -193,7 +193,16 @@ function connect() {
     }, 1500);
   };
 }
-function send(obj) { if (wsOpen) ws.send(JSON.stringify(obj)); }
+const INPUT_TYPES = new Set(["touch", "btn", "move", "rel", "scroll", "scroll.smooth", "key", "text"]);
+let interactUntil = 0;   // while you're touching or typing, show frames at once instead of smoothing
+function send(obj) {
+  if (!wsOpen) return;
+  if (INPUT_TYPES.has(obj.t) && !(obj.t === "key" && !obj.k)) {
+    if (performance.now() > interactUntil) flushPlayout();
+    interactUntil = performance.now() + 2000;
+  }
+  ws.send(JSON.stringify(obj));
+}
 
 // ------------------------------------------------------------------ smooth video (H.264 via WebCodecs)
 // The PC sends H.264 video when the phone can decode it; otherwise separate JPEG pictures.
@@ -245,7 +254,7 @@ function showFrame(frame, m) {
 // captured them, delayed just enough to cover recent Wi-Fi jitter (up to 0.35 s), so hiccups in
 // the connection don't show up as stutter.
 const playQ = [];
-let offs = [], playDelay = 60, delayCalcAt = 0, pumping = false;
+let offs = [], playDelay = 60, curDelay = 60, delayCalcAt = 0, pumping = false;
 function bufferFrame(frame, m) {
   const now = performance.now(), off = now - m.ts;   // arrival time relative to capture (+ clock offset)
   offs.push({ t: now, off });
@@ -267,7 +276,10 @@ function bufferFrame(frame, m) {
 function pump() {
   const now = performance.now();
   let due = null;
-  while (playQ.length && playQ[0].m.ts + playQ.base + playDelay <= now) {
+  // interacting: no delay. Afterwards ease back to the smoothing delay a few ms per frame (unnoticeable)
+  const want = now < interactUntil ? 0 : playDelay;
+  curDelay = want < curDelay ? want : Math.min(want, curDelay + 3);
+  while (playQ.length && playQ[0].m.ts + playQ.base + curDelay <= now) {
     if (due) due.frame.close();       // running behind: skip to the newest frame that's due
     due = playQ.shift();
   }
@@ -292,7 +304,8 @@ function applyFrameMeta(m) {
 
 let jpegSeq = 0, jpegShown = 0, lastStats = null;
 const ENCODERS = { h264_nvenc: "NVIDIA graphics", h264_qsv: "Intel graphics (Quick Sync)", h264_amf: "AMD graphics",
-  h264_mf: "Windows Media Foundation", h264_videotoolbox: "Apple VideoToolbox", libx264: "the processor (x264)" };
+  h264_mf: "Windows Media Foundation", h264_videotoolbox: "Apple VideoToolbox", libx264: "the processor (x264)",
+  "libx264-fast": "the processor (x264, fastest setting)" };
 function showStreamInfo() {
   const el = $("streamInfo"), m = lastStats;
   if (!el) return;
@@ -1349,7 +1362,7 @@ function startSound() {
   const Ctx = window.AudioContext || window.webkitAudioContext;
   const ctx = new Ctx();
   ctx.resume();  // allowed because this runs from a tap
-  const a = { ctx, ws: null, next: 0, rate: 24000 };
+  const a = { ctx, ws: null, next: 0, rate: 24000, gaps: [], lastAt: 0, boost: 0, boostAt: 0 };
   audio = a;
   const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/audio";
   const ws = new WebSocket(url); ws.binaryType = "arraybuffer"; a.ws = ws;
@@ -1375,9 +1388,20 @@ function startSound() {
     const ch = buf.getChannelData(0);
     for (let i = 0; i < bytes.length; i++) ch[i] = MULAW[bytes[i]];
     const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
-    const now = ctx.currentTime;
-    // keep ~150 ms of buffer; if we've drifted too far behind or ahead, resync
-    if (a.next < now + 0.05 || a.next > now + 0.6) a.next = now + 0.15;
+    const now = ctx.currentTime, t = performance.now() / 1000;
+    // Buffer just enough to ride out the longest gap between arrivals over the last 10 s (Wi-Fi and
+    // the video sharing the link make sound arrive in bursts). Running dry means the buffer was too small.
+    const gap = a.lastAt ? t - a.lastAt : 9;
+    a.lastAt = t;
+    const silence = gap > 1;   // nothing was playing: not a network hiccup
+    if (!silence) a.gaps.push([t, gap]);
+    while (a.gaps.length && a.gaps[0][0] < t - 10) a.gaps.shift();
+    const worst = a.gaps.reduce((m, g) => Math.max(m, g[1]), 0);
+    if (a.next < now + 0.005 && !silence) a.boost = Math.min(0.4, a.boost + 0.08), a.boostAt = t;   // ran dry
+    else if (t - a.boostAt > 20 && a.boost > 0) a.boost = Math.max(0, a.boost - 0.04), a.boostAt = t;
+    const target = Math.min(0.8, Math.max(0.12, worst + 0.04) + a.boost);
+    if (a.next < now + 0.005) a.next = now + target;           // restart after running dry
+    else if (a.next > now + target + 0.25) return;            // far ahead (clock drift): skip a piece
     src.start(a.next);
     a.next += buf.duration;
   };

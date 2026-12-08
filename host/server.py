@@ -301,6 +301,7 @@ class Session:
         self.video_errors = 0
         self.cpu_dim = 1920     # largest picture this computer can encode in time (adjusted live)
         self.video_mode = False  # watching: favour smoothness over the lowest delay
+        self.input_at = 0.0       # when the phone last sent a touch, click or key
         self.late_n = self.ack_n = 0
         self.load_change = 0.0
         self.last_encoder = None
@@ -339,7 +340,7 @@ class Session:
     def max_inflight(self):
         """Frames allowed on their way at once: enough to cover the round trip at the frame rate
         (so a slow link doesn't cap the frame rate), few enough that nothing piles up as delay."""
-        if self.codec == "h264" and self.video_mode:
+        if self.codec == "h264" and self.video_mode and time.monotonic() - self.input_at > 2:
             # watching: keep sending through Wi-Fi hiccups (the phone smooths them out); up to ~0.4 s
             return max(4, min(30, math.ceil((self.base_rtt + 0.35) * self.fps)))
         need = math.ceil(self.base_rtt * self.fps)
@@ -390,7 +391,7 @@ class Session:
         if work > 0.9 * budget and now - self.load_change > 1.5 and size > 960:
             self.cpu_dim = max(960, int(size * 0.85))
             self.load_change = now
-        elif work < 0.5 * budget and now - self.load_change > 5 and self.cpu_dim < 2560:
+        elif work < 0.6 * budget and now - self.load_change > 4 and self.cpu_dim < 2560:
             self.cpu_dim = min(2560, int(self.cpu_dim * 1.15))
             self.load_change = now
 
@@ -502,9 +503,11 @@ class Session:
 
     async def handle(self, m):
         t = m.get("t")
+        if t in ("touch", "move", "rel", "btn", "scroll", "scroll.smooth", "text") or (t == "key" and "k" in m):
+            self.input_at = time.monotonic()  # someone's interacting: favour quick response over smoothing
         if t == "ack":
             self.on_ack(int(m.get("n", 1)))
-        elif t == "key":  # the phone's decoder needs a fresh start
+        elif t == "key" and "k" not in m:  # the phone's decoder needs a fresh start
             self.vstate["force_key"] = True
         elif t == "cfg":
             if "monitor" in m:

@@ -190,6 +190,13 @@ class AudioHub:
                 yield _mulaw(mono.astype(np.float32))
 
     def _run(self):
+        if SYSTEM == "Windows":  # sound mustn't wait behind video encoding when the computer is busy
+            try:
+                import ctypes
+                k32 = ctypes.windll.kernel32
+                k32.SetThreadPriority(k32.GetCurrentThread(), 2)  # THREAD_PRIORITY_HIGHEST
+            except Exception:
+                pass
         try:
             for chunk in self.source():
                 with self.lock:
