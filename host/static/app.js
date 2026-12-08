@@ -179,7 +179,7 @@ function connect() {
     lastDimSent = wantedDim();
     resetDecoder();
     const video = store.get("videoMode", false);
-    ws.send(JSON.stringify({ t: "auth", token, monitor: S.monitor, quality: video ? "auto" : S.quality,
+    ws.send(JSON.stringify({ t: "auth", token, monitor: S.monitor, quality: video ? "auto" : S.quality, video,
       fps: video ? (canVideo ? 60 : 30) : S.fps, dim: lastDimSent, codecs: canVideo ? ["h264"] : [] }));
     setStatus(info.hostname, "ok");
   };
@@ -208,6 +208,7 @@ function resetDecoder() {
   if (decoder) { try { decoder.close(); } catch {} }
   decoder = null; decCodec = null;
   if (decMeta.length) { send({ t: "ack", n: decMeta.length }); decMeta = []; }
+  while (playQ.length) playQ.shift().frame.close();
 }
 function handleVideo(m, data) {
   const codec = m.codec || "avc1.640028";
@@ -228,11 +229,56 @@ function handleVideo(m, data) {
 }
 function onVideoFrame(frame) {
   const m = decMeta.shift();
-  send({ t: "ack" });  // confirmed once shown, so the PC never gets ahead of what this phone can decode
+  send({ t: "ack" });  // confirmed once decoded, so the PC never gets ahead of what this phone can decode
+  if (store.get("videoMode", false) && m && m.ts) { bufferFrame(frame, m); return; }
+  flushPlayout();
+  showFrame(frame, m);
+}
+function showFrame(frame, m) {
   if (bitmap) bitmap.close();
   bitmap = frame;
   if (m) applyFrameMeta(m);
   draw();
+}
+
+// Video mode: a small playout buffer, like streaming apps use. Frames are shown at the pace the PC
+// captured them, delayed just enough to cover recent Wi-Fi jitter (up to 0.35 s), so hiccups in
+// the connection don't show up as stutter.
+const playQ = [];
+let offs = [], playDelay = 60, delayCalcAt = 0, pumping = false;
+function bufferFrame(frame, m) {
+  const now = performance.now(), off = now - m.ts;   // arrival time relative to capture (+ clock offset)
+  offs.push({ t: now, off });
+  while (offs.length && now - offs[0].t > 8000) offs.shift();
+  if (now - delayCalcAt > 500) {
+    // Wi-Fi stalls are rare but long, so cover the worst one of the last 8 seconds (max 0.35 s)
+    delayCalcAt = now;
+    let base = Infinity, worst = 0;
+    for (const o of offs) base = Math.min(base, o.off);
+    for (const o of offs) worst = Math.max(worst, o.off - base);
+    playDelay = clamp(worst + 15, 30, 350);
+    playQ.base = base;
+  }
+  if (playQ.base === undefined) playQ.base = off;
+  playQ.push({ frame, m });
+  while (playQ.length > 30) { const old = playQ.shift(); old.frame.close(); }
+  if (!pumping) { pumping = true; requestAnimationFrame(pump); }
+}
+function pump() {
+  const now = performance.now();
+  let due = null;
+  while (playQ.length && playQ[0].m.ts + playQ.base + playDelay <= now) {
+    if (due) due.frame.close();       // running behind: skip to the newest frame that's due
+    due = playQ.shift();
+  }
+  if (due) showFrame(due.frame, due.m);
+  if (playQ.length) requestAnimationFrame(pump); else pumping = false;
+}
+function flushPlayout() {
+  if (!playQ.length) return;
+  const last = playQ.pop();
+  while (playQ.length) playQ.shift().frame.close();
+  showFrame(last.frame, last.m);
 }
 function applyFrameMeta(m) {
   const changed = !view || Math.abs(view.width / view.height - m.view.width / m.view.height) > 0.01;
@@ -1287,7 +1333,7 @@ $("muteBtn").onclick = async () => {
 $("setVideo").onchange = (e) => {
   store.set("videoMode", e.target.checked);
   const fps = streamCodec === "h264" ? 60 : 30;
-  send({ t: "cfg", fps: e.target.checked ? fps : S.fps, quality: e.target.checked ? "auto" : S.quality });
+  send({ t: "cfg", fps: e.target.checked ? fps : S.fps, quality: e.target.checked ? "auto" : S.quality, video: e.target.checked });
   toast(e.target.checked ? `Video mode on: up to ${fps} frames per second` : "Video mode off");
 };
 

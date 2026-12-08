@@ -300,6 +300,8 @@ class Session:
         self.last_br_change = time.monotonic()
         self.video_errors = 0
         self.cpu_dim = 1920     # largest picture this computer can encode in time (adjusted live)
+        self.video_mode = False  # watching: favour smoothness over the lowest delay
+        self.late_n = self.ack_n = 0
         self.load_change = 0.0
         self.stats_at = 0.0
 
@@ -313,6 +315,9 @@ class Session:
         for _ in range(min(n, len(self.inflight))):
             sample = now - self.inflight.popleft()
         if sample is not None:
+            self.ack_n += 1
+            if sample > self.base_rtt + (0.15 if self.video_mode else 0.08):  # spikes are brief; a backlog lasts
+                self.late_n += 1
             self.rtt = 0.8 * self.rtt + 0.2 * sample
             # lowest recent delay; creeps up 2 ms a second so it follows a link that really got slower
             self.base_rtt = min(self.base_rtt + 0.002 * (now - self.base_at), sample)
@@ -333,28 +338,34 @@ class Session:
     def max_inflight(self):
         """Frames allowed on their way at once: enough to cover the round trip at the frame rate
         (so a slow link doesn't cap the frame rate), few enough that nothing piles up as delay."""
+        if self.codec == "h264" and self.video_mode:
+            # watching: keep sending through Wi-Fi hiccups (the phone smooths them out); up to ~0.4 s
+            return max(4, min(30, math.ceil((self.base_rtt + 0.35) * self.fps)))
         need = math.ceil(self.base_rtt * self.fps)
         return max(3, min(16, need + 4)) if self.codec == "h264" else max(2, min(4, need + 1))
 
     def adapt_bitrate(self):
-        """Lower the video bitrate when frames back up, raise it again while things flow."""
+        """Lower the video bitrate when frames keep backing up, raise it while things flow.
+        Every change restarts the encoder (a big full frame), so only react to lasting trends,
+        not to a single Wi-Fi hiccup."""
         now = time.monotonic()
         span = now - self.last_br_change
-        late = self.rtt > self.base_rtt + 0.06          # frames are queueing up somewhere
-        stalled = self.waited > 0.25 * span             # we spent a lot of time unable to send
+        if span < 4.0 or not self.ack_n:
+            return
+        late = self.late_n / self.ack_n                 # share of frames that arrived delayed
+        stalled = self.waited / span                    # share of time we couldn't send
         ceiling = self.br_ceiling[0] if now < self.br_ceiling[1] else self.br_cap
-        if (late or stalled) and span > 2.0:
+        if late > 0.5 or stalled > 0.15:  # waiting 15%+ of the time: the link is full (a Wi-Fi spike is < 8%)
             self.br_ceiling = (int(self.vstate["bitrate"] * 0.9), now + 30)  # don't retry this level soon
-            self.vstate["bitrate"] = max(300_000, int(self.vstate["bitrate"] * 0.7))
-        elif not late and self.waited < 0.05 * span and span > 6.0 and self.vstate["bitrate"] < min(self.br_cap, ceiling):
+            self.vstate["bitrate"] = max(300_000, int(self.vstate["bitrate"] * 0.75))
+        elif late < 0.1 and stalled < 0.05 and span > 10.0 and self.vstate["bitrate"] < min(self.br_cap, ceiling):
             step = 1.15 if now < self.br_ceiling[1] else 1.4  # careful near a limit we just hit
             self.vstate["bitrate"] = min(self.br_cap, ceiling, int(self.vstate["bitrate"] * step))
-        elif span > 6.0:
-            pass  # holding steady: start a fresh measuring window
-        else:
-            return
+        elif span < 10.0:
+            return  # keep measuring
         self.last_br_change = now
         self.waited = 0.0
+        self.late_n = self.ack_n = 0
 
     def video_dim(self):
         # at low bitrates a smaller picture stays sharper than a big blurry one
@@ -453,7 +464,7 @@ class Session:
             if cur:
                 ncur = [(cur[0] - view["left"]) / view["width"], (cur[1] - view["top"]) / view["height"]]
             if frame:
-                common = {"t": "frame", "view": view, "cursor": ncur, "seq": seq,
+                common = {"t": "frame", "view": view, "cursor": ncur, "seq": seq, "ts": round(t0 * 1000),
                           "rtt": round(self.rtt * 1000), "desk": capture.DESKTOP["name"],
                           "locked": winsignin.is_locked_desktop(capture.DESKTOP["name"])}
                 if self.codec == "h264":
@@ -499,6 +510,8 @@ class Session:
                     self.dim = self.req_dim
             if "fps" in m:
                 self.fps = max(1, min(60 if self.codec == "h264" else 30, int(m["fps"])))
+            if "video" in m:
+                self.video_mode = bool(m["video"])
             self.last_hash = None
             self.vstate["force_key"] = True
         elif t == "window":
@@ -564,7 +577,7 @@ async def ws_handler(request):
         s.codec = "h264"
     await ws.send_json({"t": "codec", "codec": s.codec})
     log.info("streaming %s", "H.264 video" if s.codec == "h264" else "pictures")
-    for k in ("monitor", "dim", "quality", "fps"):
+    for k in ("monitor", "dim", "quality", "fps", "video"):
         if k in first:
             await s.handle({"t": "cfg", k: first[k]})
     task = asyncio.create_task(s.stream())
