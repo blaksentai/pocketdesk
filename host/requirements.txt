@@ -15,3 +15,4 @@ pycaw; sys_platform == "win32"
 pyobjc-framework-Quartz; sys_platform == "darwin"
 # Windows only, needed for the optional unlock service (winservice.py):
 pywin32; sys_platform == "win32"
+opencv-python-headless>=4.8; sys_platform == "win32"   # fast picture resizing for video

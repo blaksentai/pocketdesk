@@ -21,6 +21,12 @@ try:
 except Exception:  # PyAV not installed: the picture stream is used instead
     AVAILABLE = False
 
+try:  # OpenCV resizes and converts colours many times faster than PyAV's built-in scaler
+    import cv2
+    cv2.setNumThreads(2)
+except Exception:
+    cv2 = None
+
 # Tried in order; the first that opens and returns frames promptly is kept for the process.
 if SYSTEM == "Windows":
     # (Media Foundation's h264_mf is left out: on some Intel drivers it hangs forever)
@@ -173,11 +179,7 @@ class Encoder:
     def encode(self, bgra):
         """bgra: HxWx4 uint8 array of any size (scaled here). Returns [(bytes, is_key)]."""
         t0 = time.monotonic()
-        frame = av.VideoFrame.from_ndarray(bgra, format="bgra")
-        # AREA averages every source pixel when shrinking: sharper text and no shimmer, and it's
-        # cheaper than BILINEAR, which skips pixels when shrinking by 2x or more
-        frame = frame.reformat(width=self.width, height=self.height, format=self.pix_fmt,
-                               interpolation="AREA" if bgra.shape[1] > self.width else "BICUBIC")
+        frame = self._convert(bgra)
         self.scale_s = time.monotonic() - t0   # resizing + colour conversion part of the encode time
         frame.pts = int((time.monotonic() - self.t0) * 1000)
         if self.force_key:
@@ -194,6 +196,30 @@ class Encoder:
             out.append((data, key))
         self._check_speed(time.monotonic() - t0)
         return out
+
+    def _convert(self, bgra):
+        """Resize to the encoder's size and convert to its colour format."""
+        if cv2 is not None and self.pix_fmt in ("yuv420p", "nv12"):
+            try:
+                if (bgra.shape[1], bgra.shape[0]) != (self.width, self.height):
+                    # AREA averages every source pixel when shrinking: sharp text, no shimmer
+                    bgra = cv2.resize(bgra, (self.width, self.height), interpolation=cv2.INTER_AREA
+                                      if bgra.shape[1] > self.width else cv2.INTER_CUBIC)
+                yuv = cv2.cvtColor(bgra, cv2.COLOR_BGRA2YUV_I420)  # BT.601, limited range, as decoders expect
+                if self.pix_fmt == "nv12":
+                    w, h = self.width, self.height
+                    uv = yuv[h:].reshape(2, h // 2, w // 2)   # U plane then V plane
+                    out = np.empty((h * 3 // 2, w), np.uint8)
+                    out[:h] = yuv[:h]
+                    out[h:].reshape(h // 2, w // 2, 2)[:] = np.stack(uv, axis=-1)
+                    return av.VideoFrame.from_ndarray(out, format="nv12")
+                return av.VideoFrame.from_ndarray(yuv, format="yuv420p")
+            except Exception as e:
+                log.warning("OpenCV conversion failed (%s): using PyAV's", e)
+                globals()["cv2"] = None
+        frame = av.VideoFrame.from_ndarray(bgra, format="bgra")
+        return frame.reformat(width=self.width, height=self.height, format=self.pix_fmt,
+                              interpolation="AREA" if bgra.shape[1] > self.width else "BICUBIC")
 
     def _check_speed(self, dt):
         """Some graphics drivers make their encoder far slower than advertised (we've seen 200 ms a
