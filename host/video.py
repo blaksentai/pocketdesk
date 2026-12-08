@@ -23,7 +23,6 @@ except Exception:  # PyAV not installed: the picture stream is used instead
 
 try:  # OpenCV resizes and converts colours many times faster than PyAV's built-in scaler
     import cv2
-    cv2.setNumThreads(max(2, min(4, (os.cpu_count() or 4) // 2)))
     CONVERTER = "opencv"
 except Exception:
     cv2 = None
@@ -52,7 +51,6 @@ def ensure_opencv():
             log.warning("installing OpenCV failed: %s", (r.stderr or b"").decode(errors="replace")[-1500:])
         importlib.invalidate_caches()
         import cv2 as _cv2
-        _cv2.setNumThreads(max(2, min(4, (os.cpu_count() or 4) // 2)))
         cv2, CONVERTER = _cv2, "opencv"
         log.info("OpenCV installed: video frames now resized with it")
     except Exception as e:
@@ -69,6 +67,9 @@ else:
     CANDIDATES = ["libx264"]
 
 _chosen = None          # encoder that worked
+_cv_best = {}           # (source w, h, target w, h) -> fastest (order, threads) found here
+_cv_trials = {}
+CONV_INFO = ""
 _x264_fast = False      # x264 couldn't keep up at its normal setting here: use its fastest one
 _broken = set()         # encoders that failed on this computer
 _lock = threading.Lock()
@@ -243,20 +244,51 @@ class Encoder:
                               interpolation="AREA" if bgra.shape[1] > self.width else "BICUBIC")
 
     def _convert_cv2(self, bgra):
-        """Colour-convert at full size, then shrink the brightness and colour planes separately with
-        AREA (averaging every pixel: sharp text, no shimmer). Same result as shrinking the colour
-        picture, but AREA on single planes is 2x cheaper, and on a 4-channel picture it's slow at
-        sizes that aren't a whole fraction (e.g. 1920 -> 1104)."""
+        """Colour conversion + shrinking with OpenCV. Which way is fastest depends on the processor
+        and the sizes, so the first frames at each size try every combination of order and thread
+        count, and the fastest is kept."""
+        global CONV_INFO
         h0, w0 = bgra.shape[0] // 2 * 2, bgra.shape[1] // 2 * 2   # the conversion needs even sizes
         if (h0, w0) != bgra.shape[:2]:
             bgra = bgra[:h0, :w0]
-        yuv = cv2.cvtColor(bgra, cv2.COLOR_BGRA2YUV_I420)        # BT.601, limited range, as decoders expect
+        key = (w0, h0, self.width, self.height)
+        best = _cv_best.get(key)
+        if best is None:
+            trials = _cv_trials.setdefault(key, {})
+            orders = ("shrink", "planes") if (w0, h0) != (self.width, self.height) else ("planes",)
+            combos = [(m, n) for m in orders for n in sorted({1, 2, min(4, os.cpu_count() or 1)})]
+            todo = [c for c in combos if len(trials.get(c, [])) < 3]
+            if todo:
+                combo = min(todo, key=lambda c: len(trials.get(c, [])))
+                cv2.setNumThreads(combo[1])
+                t = time.perf_counter()
+                out = self._convert_cv2_with(bgra, combo[0])
+                trials.setdefault(combo, []).append(time.perf_counter() - t)
+                return out
+            best = _cv_best[key] = min(combos, key=lambda c: sorted(trials[c])[1])
+            log.info("picture conversion %sx%s -> %sx%s: %s first, %s thread(s) [%s]", w0, h0, self.width, self.height,
+                     best[0], best[1], ", ".join(f"{m}/{n}: {sorted(v)[1] * 1000:.1f} ms" for (m, n), v in trials.items()))
+        CONV_INFO = f"{best[0]} first, {best[1]} thread{'s' if best[1] > 1 else ''}"
+        cv2.setNumThreads(best[1])
+        return self._convert_cv2_with(bgra, best[0])
+
+    def _convert_cv2_with(self, bgra, method):
+        """shrink: shrink the colour picture with AREA, then convert the small one (AREA is quick
+        for whole-number factors like half size). planes: convert at full size, then AREA-shrink
+        the brightness and colour planes separately (quicker at in-between sizes). Same picture."""
+        h0, w0 = bgra.shape[:2]
         w, h = self.width, self.height
+        how = cv2.INTER_AREA if w < w0 else cv2.INTER_CUBIC
+        if method == "shrink" and (w0, h0) != (w, h):
+            bgra = cv2.resize(bgra, (w, h), interpolation=how)
+            h0, w0 = h, w
+        yuv = cv2.cvtColor(bgra, cv2.COLOR_BGRA2YUV_I420)        # BT.601, limited range, as decoders expect
         y = yuv[:h0]
-        u = yuv[h0:h0 + h0 // 4].reshape(h0 // 2, w0 // 2)
-        v = yuv[h0 + h0 // 4:].reshape(h0 // 2, w0 // 2)
+        chroma = yuv[h0:].reshape(-1)            # U plane then V plane (not always whole rows)
+        n = (h0 // 2) * (w0 // 2)
+        u = chroma[:n].reshape(h0 // 2, w0 // 2)
+        v = chroma[n:2 * n].reshape(h0 // 2, w0 // 2)
         if (w0, h0) != (w, h):
-            how = cv2.INTER_AREA if w < w0 else cv2.INTER_CUBIC
             y = cv2.resize(y, (w, h), interpolation=how)
             u = cv2.resize(u, (w // 2, h // 2), interpolation=how)
             v = cv2.resize(v, (w // 2, h // 2), interpolation=how)

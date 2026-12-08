@@ -457,7 +457,7 @@ class Session:
         v = self.vstate
         await self.ws.send_json({"t": "stats", "codec": self.codec, "encoder": v.get("encoder"),
                                  "capture": v.get("capture"), "cap_ms": round(v.get("cap_ms", 0)),
-                                 "enc_ms": round(v.get("enc_ms", 0)), "scale_ms": round(v.get("scale_ms", 0)), "conv": video.CONVERTER, "size": v.get("size"),
+                                 "enc_ms": round(v.get("enc_ms", 0)), "scale_ms": round(v.get("scale_ms", 0)), "conv": video.CONVERTER, "conv_info": video.CONV_INFO, "size": v.get("size"),
                                  "kbps": v["bitrate"] // 1000, "fps": self.fps,
                                  "cpu": cpu_percent(), "own_cpu": own_cpu_percent()})
 
