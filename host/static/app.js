@@ -142,7 +142,7 @@ async function start() {
   clearTimeout(offlineTimer);
   if (!token && !(await silentLogin())) { show("login"); return; }
   try {
-    info = await api("/api/info");
+    info = await api("/api/info", { timeout: 8000 });
   } catch (e) {
     if (token) goOffline();
     return;
@@ -189,7 +189,7 @@ function connect() {
     if (e.code === 4001) { logout(); return; }
     setStatus("Reconnecting…", "bad");
     reconnectTimer = setTimeout(async () => {
-      try { info = await api("/api/info"); connect(); } catch { goOffline(); }
+      try { info = await api("/api/info", { timeout: 8000 }); connect(); } catch { goOffline(); }
     }, 1500);
   };
 }
