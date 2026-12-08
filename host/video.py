@@ -24,8 +24,40 @@ except Exception:  # PyAV not installed: the picture stream is used instead
 try:  # OpenCV resizes and converts colours many times faster than PyAV's built-in scaler
     import cv2
     cv2.setNumThreads(2)
+    CONVERTER = "opencv"
 except Exception:
     cv2 = None
+    CONVERTER = "pyav"
+
+
+def ensure_opencv():
+    """If OpenCV is missing (an update's install can land where this program doesn't look, e.g.
+    when it ran under another Windows account), install it from here, as the account that uses it.
+    Runs once, on a background thread; the next frames pick it up without a restart."""
+    global cv2, CONVERTER
+    if cv2 is not None or SYSTEM != "Windows" or not AVAILABLE:
+        return
+    import importlib
+    import subprocess
+    import sys
+    py = sys.executable
+    if os.path.basename(py).lower() == "pythonw.exe":
+        py = os.path.join(os.path.dirname(py), "python.exe")
+    CONVERTER = "installing"
+    log.info("OpenCV isn't installed: installing it for faster video")
+    try:
+        r = subprocess.run([py, "-m", "pip", "install", "--disable-pip-version-check", "-q", "opencv-python-headless"],
+                           capture_output=True, timeout=900, creationflags=0x08000000)
+        if r.returncode != 0:
+            log.warning("installing OpenCV failed: %s", (r.stderr or b"").decode(errors="replace")[-1500:])
+        importlib.invalidate_caches()
+        import cv2 as _cv2
+        _cv2.setNumThreads(2)
+        cv2, CONVERTER = _cv2, "opencv"
+        log.info("OpenCV installed: video frames now resized with it")
+    except Exception as e:
+        log.warning("OpenCV still not available: %s", e)
+        CONVERTER = "pyav"
 
 # Tried in order; the first that opens and returns frames promptly is kept for the process.
 if SYSTEM == "Windows":
@@ -217,6 +249,7 @@ class Encoder:
             except Exception as e:
                 log.warning("OpenCV conversion failed (%s): using PyAV's", e)
                 globals()["cv2"] = None
+                globals()["CONVERTER"] = "pyav"
         frame = av.VideoFrame.from_ndarray(bgra, format="bgra")
         return frame.reformat(width=self.width, height=self.height, format=self.pix_fmt,
                               interpolation="AREA" if bgra.shape[1] > self.width else "BICUBIC")

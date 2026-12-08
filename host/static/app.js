@@ -306,13 +306,14 @@ let jpegSeq = 0, jpegShown = 0, lastStats = null;
 const ENCODERS = { h264_nvenc: "NVIDIA graphics", h264_qsv: "Intel graphics (Quick Sync)", h264_amf: "AMD graphics",
   h264_mf: "Windows Media Foundation", h264_videotoolbox: "Apple VideoToolbox", libx264: "the processor (x264)",
   "libx264-fast": "the processor (x264, fastest setting)" };
+const CONVS = { opencv: " with OpenCV", pyav: " without OpenCV", installing: ", installing OpenCV…" };
 function showStreamInfo() {
   const el = $("streamInfo"), m = lastStats;
   if (!el) return;
   if (!m || m.codec !== "h264") { el.textContent = streamCodec === "h264" ? "" : "Now: pictures (JPEG)."; return; }
   const size = m.size ? `${m.size[0]}×${m.size[1]}` : "";
   el.textContent = `Now: H.264 ${size} at up to ${m.fps} fps, encoded by ${ENCODERS[m.encoder] || m.encoder || "…"}, ` +
-    `captured with ${m.capture === "dxgi" ? "DXGI" : "GDI"} · capture ${m.cap_ms} ms + encode ${m.enc_ms} ms${m.scale_ms != null ? ` (resize ${m.scale_ms})` : ""} per frame · ` +
+    `captured with ${m.capture === "dxgi" ? "DXGI" : "GDI"} · capture ${m.cap_ms} ms + encode ${m.enc_ms} ms${m.scale_ms != null ? ` (resize ${m.scale_ms}${CONVS[m.conv] || ""})` : ""} per frame · ` +
     `${(m.kbps / 1000).toFixed(1)} Mbit/s · ${fpsShown} fps arriving` +
     (m.cpu != null ? ` · computer's processor ${m.cpu}% busy` : "");
 }

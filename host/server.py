@@ -430,7 +430,7 @@ class Session:
         v = self.vstate
         await self.ws.send_json({"t": "stats", "codec": self.codec, "encoder": v.get("encoder"),
                                  "capture": v.get("capture"), "cap_ms": round(v.get("cap_ms", 0)),
-                                 "enc_ms": round(v.get("enc_ms", 0)), "scale_ms": round(v.get("scale_ms", 0)), "size": v.get("size"),
+                                 "enc_ms": round(v.get("enc_ms", 0)), "scale_ms": round(v.get("scale_ms", 0)), "conv": video.CONVERTER, "size": v.get("size"),
                                  "kbps": v["bitrate"] // 1000, "fps": self.fps,
                                  "cpu": cpu_percent()})
 
@@ -783,6 +783,8 @@ def main():
     scheme = "https" if ssl_ctx else "http"
     print(f"\nPocketDesk running on {platform.system()} — open {scheme}://{local_ip()}:{port} on your phone")
     print(f"Wake-on-LAN MAC address for the relay: {mac_address()}\n")
+    import threading
+    threading.Thread(target=video.ensure_opencv, name="opencv-install", daemon=True).start()
     web.run_app(make_app(), host=bind, port=port, ssl_context=ssl_ctx, print=None, access_log=None)
 
 
