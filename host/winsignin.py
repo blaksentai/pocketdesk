@@ -10,8 +10,11 @@
 * Ctrl+Alt+Del via SendSAS (only from the unlock service).
 """
 import ctypes
+import logging
 import platform
 import threading
+
+log = logging.getLogger("pocketdesk.signin")
 
 IS_WIN = platform.system() == "Windows"
 SYSTEM_MODE = False  # set by server.py when launched by the unlock service
@@ -146,7 +149,12 @@ def sync_desktop():
         u32.CloseDesktop(hdesk)
         return name, False
     if not u32.SetThreadDesktop(hdesk):
+        err = ctypes.GetLastError()
         u32.CloseDesktop(hdesk)
+        if getattr(_tls, "warned", None) != name:  # e.g. the thread owns a window: it can't follow
+            _tls.warned = name
+            log.warning("can't switch thread %s to the %s desktop (error %s)",
+                        threading.current_thread().name, name, err)
         return getattr(_tls, "name", None), False
     old = getattr(_tls, "hdesk", None)
     if old:

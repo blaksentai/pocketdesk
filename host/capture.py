@@ -39,8 +39,10 @@ def monitors():
 def reset_executor():
     """The capture thread froze (e.g. inside a graphics driver): abandon it and start a fresh one.
     mss objects are per-thread, so the new thread opens its own."""
-    global _executor, _enc_executor
-    old, old_enc = _executor, _enc_executor
+    global _executor, _enc_executor, _dxgi_executor
+    old, old_enc, old_dxgi = _executor, _enc_executor, _dxgi_executor
+    _dxgi_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="dxgi")
+    old_dxgi.shutdown(wait=False, cancel_futures=True)
     _executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="capture")
     _enc_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="encode")
     _dxgi["obj"] = None  # owned by the stuck thread; don't touch it
@@ -130,6 +132,15 @@ class _DXGI:
 _dxgi = {"obj": None, "retry_at": 0.0, "error": None}
 
 
+_dxgi_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="dxgi")
+
+
+def _dxgi_grab_here(mon):
+    if _dxgi["obj"] is None:
+        _dxgi["obj"] = _DXGI()
+    return _dxgi["obj"].grab(mon)
+
+
 def _dxgi_grab(mon):
     """A frame (or None if unchanged) from DXGI, or raise if DXGI can't be used right now."""
     if SYSTEM != "Windows" or not (DESKTOP["name"] in (None, "Default")):
@@ -137,14 +148,15 @@ def _dxgi_grab(mon):
     if time.monotonic() < _dxgi["retry_at"]:
         raise RuntimeError("cooling down")
     try:
-        if _dxgi["obj"] is None:
-            _dxgi["obj"] = _DXGI()
-        return _dxgi["obj"].grab(mon)
+        # DXGI runs on its own thread: setting it up creates a hidden window on the calling thread,
+        # and Windows won't move a thread that has a window to the lock screen's desktop, which
+        # the capture thread must be free to do (with the unlock service)
+        return _dxgi_executor.submit(_dxgi_grab_here, mon).result(timeout=5)
     except Exception as e:
         _dxgi["error"] = str(e)
-        if _dxgi["obj"]:
-            _dxgi["obj"].close()
-        _dxgi["obj"] = None
+        obj, _dxgi["obj"] = _dxgi["obj"], None
+        if obj:
+            _dxgi_executor.submit(obj.close)
         _dxgi["retry_at"] = time.monotonic() + 30  # try again later (e.g. after a desktop switch)
         raise
 
