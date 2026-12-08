@@ -23,7 +23,7 @@ except Exception:  # PyAV not installed: the picture stream is used instead
 
 try:  # OpenCV resizes and converts colours many times faster than PyAV's built-in scaler
     import cv2
-    cv2.setNumThreads(2)
+    cv2.setNumThreads(max(2, min(4, (os.cpu_count() or 4) // 2)))
     CONVERTER = "opencv"
 except Exception:
     cv2 = None
@@ -52,7 +52,7 @@ def ensure_opencv():
             log.warning("installing OpenCV failed: %s", (r.stderr or b"").decode(errors="replace")[-1500:])
         importlib.invalidate_caches()
         import cv2 as _cv2
-        _cv2.setNumThreads(2)
+        _cv2.setNumThreads(max(2, min(4, (os.cpu_count() or 4) // 2)))
         cv2, CONVERTER = _cv2, "opencv"
         log.info("OpenCV installed: video frames now resized with it")
     except Exception as e:
@@ -233,19 +233,7 @@ class Encoder:
         """Resize to the encoder's size and convert to its colour format."""
         if cv2 is not None and self.pix_fmt in ("yuv420p", "nv12"):
             try:
-                if (bgra.shape[1], bgra.shape[0]) != (self.width, self.height):
-                    # AREA averages every source pixel when shrinking: sharp text, no shimmer
-                    bgra = cv2.resize(bgra, (self.width, self.height), interpolation=cv2.INTER_AREA
-                                      if bgra.shape[1] > self.width else cv2.INTER_CUBIC)
-                yuv = cv2.cvtColor(bgra, cv2.COLOR_BGRA2YUV_I420)  # BT.601, limited range, as decoders expect
-                if self.pix_fmt == "nv12":
-                    w, h = self.width, self.height
-                    uv = yuv[h:].reshape(2, h // 2, w // 2)   # U plane then V plane
-                    out = np.empty((h * 3 // 2, w), np.uint8)
-                    out[:h] = yuv[:h]
-                    out[h:].reshape(h // 2, w // 2, 2)[:] = np.stack(uv, axis=-1)
-                    return av.VideoFrame.from_ndarray(out, format="nv12")
-                return av.VideoFrame.from_ndarray(yuv, format="yuv420p")
+                return self._convert_cv2(bgra)
             except Exception as e:
                 log.warning("OpenCV conversion failed (%s): using PyAV's", e)
                 globals()["cv2"] = None
@@ -253,6 +241,34 @@ class Encoder:
         frame = av.VideoFrame.from_ndarray(bgra, format="bgra")
         return frame.reformat(width=self.width, height=self.height, format=self.pix_fmt,
                               interpolation="AREA" if bgra.shape[1] > self.width else "BICUBIC")
+
+    def _convert_cv2(self, bgra):
+        """Colour-convert at full size, then shrink the brightness and colour planes separately with
+        AREA (averaging every pixel: sharp text, no shimmer). Same result as shrinking the colour
+        picture, but AREA on single planes is 2x cheaper, and on a 4-channel picture it's slow at
+        sizes that aren't a whole fraction (e.g. 1920 -> 1104)."""
+        h0, w0 = bgra.shape[0] // 2 * 2, bgra.shape[1] // 2 * 2   # the conversion needs even sizes
+        if (h0, w0) != bgra.shape[:2]:
+            bgra = bgra[:h0, :w0]
+        yuv = cv2.cvtColor(bgra, cv2.COLOR_BGRA2YUV_I420)        # BT.601, limited range, as decoders expect
+        w, h = self.width, self.height
+        y = yuv[:h0]
+        u = yuv[h0:h0 + h0 // 4].reshape(h0 // 2, w0 // 2)
+        v = yuv[h0 + h0 // 4:].reshape(h0 // 2, w0 // 2)
+        if (w0, h0) != (w, h):
+            how = cv2.INTER_AREA if w < w0 else cv2.INTER_CUBIC
+            y = cv2.resize(y, (w, h), interpolation=how)
+            u = cv2.resize(u, (w // 2, h // 2), interpolation=how)
+            v = cv2.resize(v, (w // 2, h // 2), interpolation=how)
+        out = np.empty((h * 3 // 2, w), np.uint8)
+        out[:h] = y
+        if self.pix_fmt == "nv12":
+            out[h:].reshape(h // 2, w // 2, 2)[:] = np.stack([u, v], axis=-1)
+            return av.VideoFrame.from_ndarray(out, format="nv12")
+        flat = out[h:].reshape(-1)
+        flat[:u.size] = u.ravel()
+        flat[u.size:] = v.ravel()
+        return av.VideoFrame.from_ndarray(out, format="yuv420p")
 
     def _check_speed(self, dt):
         """Some graphics drivers make their encoder far slower than advertised (we've seen 200 ms a
