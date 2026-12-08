@@ -411,7 +411,8 @@ class Session:
             self.last_encoder = self.vstate.get("encoder")
             self.cpu_dim, self.load_change = 1920, now
             return
-        work = (self.vstate.get("cap_ms", 0) + self.vstate.get("enc_ms", 0)) / 1000
+        # capture and encoding overlap when the computer is busy, so the slower one sets the pace
+        work = max(self.vstate.get("cap_ms", 0), self.vstate.get("enc_ms", 0)) / 1000
         budget = 1.0 / min(self.fps, 30)  # shrink to protect 30 fps, not to chase 60
         size = max(self.vstate.get("size", (self.cpu_dim, 0)))
         if work > 0.9 * budget and now - self.load_change > 1.5 and size > 960:
@@ -429,7 +430,7 @@ class Session:
         v = self.vstate
         await self.ws.send_json({"t": "stats", "codec": self.codec, "encoder": v.get("encoder"),
                                  "capture": v.get("capture"), "cap_ms": round(v.get("cap_ms", 0)),
-                                 "enc_ms": round(v.get("enc_ms", 0)), "size": v.get("size"),
+                                 "enc_ms": round(v.get("enc_ms", 0)), "scale_ms": round(v.get("scale_ms", 0)), "size": v.get("size"),
                                  "kbps": v["bitrate"] // 1000, "fps": self.fps,
                                  "cpu": cpu_percent()})
 
@@ -480,6 +481,7 @@ class Session:
                             video.mark_broken(enc.name)
                         capture.reset_executor()
                         self.vstate.pop("last_full", None)
+                        self.vstate.pop("prefetch", None)
                         raise RuntimeError("capture froze")
                     digest = True
                     frame = (packets, size) if packets else None

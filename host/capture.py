@@ -1,4 +1,5 @@
 """Screen capture + JPEG encoding on a dedicated thread (mss objects are thread-bound)."""
+import asyncio
 import concurrent.futures
 import hashlib
 import io
@@ -38,11 +39,13 @@ def monitors():
 def reset_executor():
     """The capture thread froze (e.g. inside a graphics driver): abandon it and start a fresh one.
     mss objects are per-thread, so the new thread opens its own."""
-    global _executor
-    old = _executor
+    global _executor, _enc_executor
+    old, old_enc = _executor, _enc_executor
     _executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="capture")
+    _enc_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="encode")
     _dxgi["obj"] = None  # owned by the stuck thread; don't touch it
     old.shutdown(wait=False, cancel_futures=True)
+    old_enc.shutdown(wait=False, cancel_futures=True)
 
 
 DESKTOP = {"name": None}  # input desktop seen by the last capture (Windows unlock service only)
@@ -146,12 +149,10 @@ def _dxgi_grab(mon):
         raise
 
 
-def _grab_video(monitor_index, region, max_dim, state):
-    """Capture + H.264 encode, on the capture thread. state keeps the encoder, the last picture
-    and timings between calls. Returns (packets, (w, h, codec), view) - packets is None when the
-    screen hasn't changed (and has had time to settle)."""
+def _capture_part(monitor_index, region, state):
+    """Capture the screen for video, on the capture thread. state keeps the last picture and
+    timings between calls."""
     import numpy as np
-    import video
     t0 = time.monotonic()
     name, changed = winsignin.sync_desktop()
     if changed and hasattr(_local, "sct"):
@@ -198,7 +199,14 @@ def _grab_video(monitor_index, region, max_dim, state):
             view = dict(left=l, top=t, width=r - l, height=b - t)
     t1 = time.monotonic()
     state["cap_ms"] = 0.8 * state.get("cap_ms", (t1 - t0) * 1000) + 0.2 * (t1 - t0) * 1000
+    return {"arr": arr, "view": view, "fresh": fresh, "at": t1}
 
+
+def _encode_part(cap, max_dim, state):
+    """H.264-encode a captured picture, on the encoder thread. Returns (packets, (w, h, codec), view)."""
+    import numpy as np
+    import video
+    arr, view, fresh = cap["arr"], cap["view"], cap["fresh"]
     now = time.monotonic()
     force = state.pop("force_key", False)
     if fresh or force:
@@ -224,6 +232,8 @@ def _grab_video(monitor_index, region, max_dim, state):
         raise
     t2 = time.monotonic()
     state["enc_ms"] = 0.8 * state.get("enc_ms", (t2 - t1) * 1000) + 0.2 * (t2 - t1) * 1000
+    sc = getattr(enc, "scale_s", 0) * 1000
+    state["scale_ms"] = 0.8 * state.get("scale_ms", sc) + 0.2 * sc
     if enc.too_slow:  # this frame still goes out; the next one uses the next encoder in line
         enc.fail()
         state["enc"] = None
@@ -236,14 +246,51 @@ def _grab_video(monitor_index, region, max_dim, state):
     return packets, (w, h, enc.codec), view
 
 
+_enc_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="encode")
+
+
 async def grab_video(loop, monitor_index, region, max_dim, state):
-    return await loop.run_in_executor(_executor, _grab_video, monitor_index, region, max_dim, state)
+    """Capture + encode one video frame. Returns (packets, (w, h, codec), view); packets is None
+    when the screen hasn't changed (and has had time to settle).
+
+    When the computer can't capture and encode a whole frame within one frame's time, the next
+    capture runs on its own thread while this frame is encoded, timed to finish just as the
+    encoder is free: frames then take as long as the slower step instead of both added up."""
+    key = (monitor_index, repr(region))
+    cap, carry = None, False
+    pf = state.pop("prefetch", None)
+    if pf is not None:
+        try:
+            got = await pf["task"]
+        finally:
+            pf["task"].cancel()
+        # use it unless we waited a while since (flow control): then the picture is out of date
+        if pf["key"] == key and time.monotonic() - got["at"] < max(0.04, 0.6 / max(1, state["fps"])):
+            cap = got
+        else:
+            carry = got["fresh"]
+    if cap is None:
+        cap = await loop.run_in_executor(_executor, _capture_part, monitor_index, region, state)
+        cap["fresh"] = cap["fresh"] or carry
+    enc_job = loop.run_in_executor(_enc_executor, _encode_part, cap, max_dim, state)
+    cap_ms, enc_ms = state.get("cap_ms", 0), state.get("enc_ms", 0)
+    if cap_ms + enc_ms > 0.8 * 1000 / max(1, state["fps"]):  # the computer is the limit: overlap
+
+        async def later(delay):
+            if delay > 0:
+                await asyncio.sleep(delay)
+            return await loop.run_in_executor(_executor, _capture_part, monitor_index, region, state)
+        state["prefetch"] = {"key": key, "task": asyncio.ensure_future(later(max(0.0, enc_ms - cap_ms - 3) / 1000))}
+    return await enc_job
 
 
 def close_video(state):
+    pf = state.pop("prefetch", None)
+    if pf:
+        pf["task"].cancel()
     enc = state.pop("enc", None)
     if enc:
-        _executor.submit(enc.close)
+        _enc_executor.submit(enc.close)
 
 
 async def grab(loop, monitor_index, region, max_dim, quality, last_hash):

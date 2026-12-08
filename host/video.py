@@ -178,6 +178,7 @@ class Encoder:
         # cheaper than BILINEAR, which skips pixels when shrinking by 2x or more
         frame = frame.reformat(width=self.width, height=self.height, format=self.pix_fmt,
                                interpolation="AREA" if bgra.shape[1] > self.width else "BICUBIC")
+        self.scale_s = time.monotonic() - t0   # resizing + colour conversion part of the encode time
         frame.pts = int((time.monotonic() - self.t0) * 1000)
         if self.force_key:
             frame.pict_type = av.video.frame.PictureType.I
