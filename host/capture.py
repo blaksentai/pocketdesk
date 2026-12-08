@@ -29,7 +29,20 @@ def _monitors():
 
 
 def monitors():
-    return _executor.submit(_monitors).result()
+    """Monitor list from a short-lived mss object on the calling thread, so asking for it never
+    waits behind (or gets stuck behind) the capture/encode thread."""
+    with mss.mss() as sct:
+        return [dict(m) for m in sct.monitors[1:]]
+
+
+def reset_executor():
+    """The capture thread froze (e.g. inside a graphics driver): abandon it and start a fresh one.
+    mss objects are per-thread, so the new thread opens its own."""
+    global _executor
+    old = _executor
+    _executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="capture")
+    _dxgi["obj"] = None  # owned by the stuck thread; don't touch it
+    old.shutdown(wait=False, cancel_futures=True)
 
 
 DESKTOP = {"name": None}  # input desktop seen by the last capture (Windows unlock service only)

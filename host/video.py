@@ -1,7 +1,7 @@
 """H.264 encoding of the screen for smooth, low-bandwidth streaming to the phone.
 
-Uses the graphics chip's encoder when there is one (NVIDIA, Intel, AMD, or Windows Media
-Foundation), otherwise x264 on the CPU. Output is Annex B H.264 with no B-frames, so every
+Uses the graphics chip's encoder when there is one (NVIDIA, Intel or AMD), otherwise x264
+on the CPU. Output is Annex B H.264 with no B-frames, so every
 frame can be shown the moment it arrives; the phone decodes it with WebCodecs.
 """
 import logging
@@ -23,7 +23,8 @@ except Exception:  # PyAV not installed: the picture stream is used instead
 
 # Tried in order; the first that opens and returns frames promptly is kept for the process.
 if SYSTEM == "Windows":
-    CANDIDATES = ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"]
+    # (Media Foundation's h264_mf is left out: on some Intel drivers it hangs forever)
+    CANDIDATES = ["h264_nvenc", "h264_qsv", "h264_amf", "libx264"]
 elif SYSTEM == "Darwin":
     CANDIDATES = ["h264_videotoolbox", "libx264"]
 else:
@@ -127,7 +128,15 @@ class Encoder:
         return ctx
 
     def _probe(self, ctx):
-        """Hardware encoders can hold frames back; only keep ones that answer within 2 frames."""
+        """Hardware encoders can hold frames back, or hang outright. Try a few frames on a side
+        thread: keep the encoder only if it answers within 2 frames and within 3 seconds."""
+        result = []
+        t = threading.Thread(target=lambda: result.append(self._probe_frames(ctx)), daemon=True)
+        t.start()
+        t.join(3.0)
+        return bool(result and result[0])
+
+    def _probe_frames(self, ctx):
         blank = av.VideoFrame.from_ndarray(np.zeros((self.height, self.width, 4), np.uint8), format="bgra")
         blank = blank.reformat(format=ctx.pix_fmt)
         for i in range(3):
@@ -219,6 +228,17 @@ def fit(width, height, max_dim):
     """Size to encode at: within max_dim, even numbers (H.264 needs them)."""
     s = min(1.0, max_dim / max(width, height))
     return max(2, int(width * s) // 2 * 2), max(2, int(height * s) // 2 * 2)
+
+
+def mark_broken(name):
+    """Don't use this encoder again in this run (it froze)."""
+    global _chosen
+    with _lock:
+        if name and name != "libx264":
+            _broken.add(name)
+            _remember_slow(name)
+        if _chosen == name:
+            _chosen = None
 
 
 def encoder_name():

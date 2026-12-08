@@ -144,7 +144,7 @@ async def info(request):
     return web.json_response({
         "hostname": socket.gethostname(),
         "platform": platform.system(),
-        "monitors": capture.monitors(),
+        "monitors": await asyncio.to_thread(capture.monitors),
         "power": control.power_actions(),
         "windows": windows.supported(),
         "mac": mac_address(),
@@ -441,8 +441,18 @@ class Session:
                     if self.last_hash is None:   # settings changed: send a fresh picture
                         self.vstate["force_key"] = True
                         self.last_hash = True
-                    packets, size, view = await capture.grab_video(
-                        loop, self.monitor, self.region, self.video_dim(), self.vstate)
+                    try:
+                        packets, size, view = await asyncio.wait_for(capture.grab_video(
+                            loop, self.monitor, self.region, self.video_dim(), self.vstate), 10.0)
+                    except asyncio.TimeoutError:
+                        # capture/encode froze (a graphics driver can hang): drop that encoder, fresh thread
+                        enc = self.vstate.pop("enc", None)
+                        log.warning("video capture froze (encoder %s): restarting it", getattr(enc, "name", None))
+                        if enc is not None:
+                            video.mark_broken(enc.name)
+                        capture.reset_executor()
+                        self.vstate.pop("last_full", None)
+                        raise RuntimeError("capture froze")
                     digest = True
                     frame = (packets, size) if packets else None
                     self.video_errors = 0
@@ -577,6 +587,7 @@ async def ws_handler(request):
         await ws.close(code=4001, message=b"unauthorized")
         return ws
     log.info("viewer connected: %s", client_ip(request))
+    stay_awake(+1)
     s = Session(ws)
     if "h264" in (first.get("codecs") or []) and video.AVAILABLE:
         s.codec = "h264"
@@ -612,8 +623,29 @@ async def ws_handler(request):
             await run_input(control.touch, "cancel", 0, 0)
         except Exception:
             pass
+        stay_awake(-1)
         log.info("viewer disconnected: %s", client_ip(request))
     return ws
+
+
+_viewers = 0
+
+
+def stay_awake(delta):
+    """While a phone is watching, keep the computer from sleeping and its screen from turning off
+    (watching a video doesn't count as 'activity' to Windows, and a sleeping PC drops the phone).
+    Called on the event loop thread, which lives as long as the server."""
+    global _viewers
+    _viewers = max(0, _viewers + delta)
+    if platform.system() != "Windows":
+        return
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x1, 0x2
+        flags = ES_CONTINUOUS | (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED if _viewers else 0)
+        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+    except Exception:
+        pass
 
 
 # ------------------------------------------------------------------ app
@@ -696,7 +728,12 @@ def main():
         return
     if a.system_agent:
         winsignin.SYSTEM_MODE = True
-        logging.getLogger().addHandler(logging.FileHandler(os.path.join(HERE, "pocketdesk-service.log")))
+    # always keep a log next to server.py (pythonw has no console to show errors in)
+    from logging.handlers import RotatingFileHandler
+    fh = RotatingFileHandler(os.path.join(HERE, "pocketdesk-service.log" if a.system_agent else "pocketdesk.log"),
+                             maxBytes=1 << 20, backupCount=1, encoding="utf-8")
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logging.getLogger().addHandler(fh)
     CFG.update(auth.load_config())
     if "password_hash" not in CFG:
         print("No password set. Run:  python server.py --set-password")

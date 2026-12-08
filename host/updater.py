@@ -133,18 +133,23 @@ def apply(cfg):
             with zf.open(n) as src, open(dst, "wb") as out:
                 shutil.copyfileobj(src, out)
             files.append(rel)
+        backup = tempfile.mkdtemp(prefix="pocketdesk-backup-")
+        added = []
         for rel in files:
             dst = os.path.join(ROOT, *rel.split("/"))
+            if os.path.exists(dst):  # keep the current version, in case the new one won't start
+                bak = os.path.join(backup, *rel.split("/"))
+                os.makedirs(os.path.dirname(bak), exist_ok=True)
+                shutil.copyfile(dst, bak)
+            else:
+                added.append(dst)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             part = dst + ".update"
             shutil.copyfile(os.path.join(tmp, *rel.split("/")), part)
             os.replace(part, dst)
 
     if open(req_path, "rb").read() != old_reqs:
-        py = sys.executable
-        if os.path.basename(py).lower() == "pythonw.exe":
-            py = os.path.join(os.path.dirname(py), "python.exe")
-        pip = [py, "-m", "pip", "install", "--disable-pip-version-check", "-q"]
+        pip = [_python_console(), "-m", "pip", "install", "--disable-pip-version-check", "-q"]
         r = subprocess.run(pip + ["-r", req_path], capture_output=True, timeout=900, creationflags=NO_WINDOW)
         if r.returncode != 0:
             # one package failing stops pip installing any of them: try them one at a time
@@ -154,10 +159,50 @@ def apply(cfg):
                 if line:
                     subprocess.run(pip + [line], capture_output=True, timeout=600, creationflags=NO_WINDOW)
 
+    # Make sure the new version at least starts before switching to it; otherwise put the old one back
+    problem = _check_starts()
+    if problem:
+        for root, _, names in os.walk(backup):
+            for n in names:
+                src = os.path.join(root, n)
+                dst = os.path.join(ROOT, os.path.relpath(src, backup))
+                shutil.copyfile(src, dst)
+        for dst in added:
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+        shutil.rmtree(backup, ignore_errors=True)
+        log.warning("new version failed its start check, kept the current one: %s", problem)
+        raise UpdateError("The new version didn't start on this computer, so the current one was kept. "
+                          "Details: " + problem)
+    shutil.rmtree(backup, ignore_errors=True)
+
     with open(VERSION_FILE, "w", encoding="utf-8") as f:
         json.dump({**new, "updated": int(time.time())}, f)
     log.info("updated to %s (%s)", new["sha"][:7], new["message"])
     return new
+
+
+def _python_console():
+    py = sys.executable
+    if os.path.basename(py).lower() == "pythonw.exe":
+        py = os.path.join(os.path.dirname(py), "python.exe")
+    return py
+
+
+def _check_starts():
+    """Load the new code in a separate Python (without starting a server). Returns an error or None."""
+    code = ("import os, sys; os.chdir(%r); sys.path.insert(0, %r); "
+            "import server, capture, video, control, files, media, updater, auth" % (HERE, HERE))
+    try:
+        r = subprocess.run([_python_console(), "-c", code], capture_output=True, timeout=120, creationflags=NO_WINDOW)
+    except Exception as e:
+        return str(e)
+    if r.returncode != 0:
+        lines = (r.stderr or b"").decode(errors="replace").strip().splitlines()
+        return lines[-1] if lines else f"exit code {r.returncode}"
+    return None
 
 
 def restart():
