@@ -267,6 +267,32 @@ async def cad(request):
 
 
 # ------------------------------------------------------------------ WebSocket
+
+_cpu_prev = None
+
+
+def cpu_percent():
+    """Whole-computer processor use since the last call, or None."""
+    global _cpu_prev
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            i, k, u = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+            ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(i), ctypes.byref(k), ctypes.byref(u))
+            v = lambda f: (f.dwHighDateTime << 32) | f.dwLowDateTime
+            idle, total = v(i), v(k) + v(u)   # kernel time includes idle time
+        else:
+            with open("/proc/stat") as f:
+                n = [int(x) for x in f.readline().split()[1:]]
+            idle, total = n[3] + n[4], sum(n)
+    except Exception:
+        return None
+    prev, _cpu_prev = _cpu_prev, (idle, total)
+    if not prev or total <= prev[1]:
+        return None
+    return round(100 * (1 - (idle - prev[0]) / (total - prev[1])))
+
 class Session:
     def __init__(self, ws):
         self.ws = ws
@@ -404,7 +430,8 @@ class Session:
         await self.ws.send_json({"t": "stats", "codec": self.codec, "encoder": v.get("encoder"),
                                  "capture": v.get("capture"), "cap_ms": round(v.get("cap_ms", 0)),
                                  "enc_ms": round(v.get("enc_ms", 0)), "size": v.get("size"),
-                                 "kbps": v["bitrate"] // 1000, "fps": self.fps})
+                                 "kbps": v["bitrate"] // 1000, "fps": self.fps,
+                                 "cpu": cpu_percent()})
 
     async def stream(self):
         loop = asyncio.get_running_loop()

@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import warnings
 
 from aiohttp import WSMsgType, web
@@ -183,20 +184,35 @@ class AudioHub:
                 pass
         mic = sc.get_microphone(id=str(sc.default_speaker().name), include_loopback=True)
         with mic.recorder(samplerate=CAPTURE_RATE, channels=2, blocksize=BLOCK) as rec:
+            # soundcard waits for sound by checking about a thousand times a second, which fights the
+            # video thread for Python's lock and slows capture and encoding a lot. Instead wake every
+            # 20 ms and take whatever has built up.
+            avail = getattr(rec, "_capture_available_frames", None)
+            carry = np.zeros(0, np.float32)
             while self.listeners:
-                data = rec.record(numframes=BLOCK)
+                if avail is None:  # a soundcard version without it: the old way
+                    data = rec.record(numframes=BLOCK)
+                else:
+                    time.sleep(0.02)
+                    parts = []
+                    try:
+                        while avail() > 0 and len(parts) < 50:
+                            parts.append(rec.record(numframes=None))
+                    except Exception:
+                        avail = None
+                    if not parts:
+                        continue  # nothing playing: check again shortly
+                    data = np.concatenate(parts)
                 mono = data.mean(axis=1) if data.ndim == 2 else data
-                mono = mono[: len(mono) // 2 * 2].reshape(-1, 2).mean(axis=1)  # 48k -> 24k
+                mono = np.concatenate([carry, mono.astype(np.float32)])
+                even = len(mono) // 2 * 2
+                carry = mono[even:]
+                mono = mono[:even].reshape(-1, 2).mean(axis=1)  # 48k -> 24k
+                if not len(mono):
+                    continue
                 yield _mulaw(mono.astype(np.float32))
 
     def _run(self):
-        if SYSTEM == "Windows":  # sound mustn't wait behind video encoding when the computer is busy
-            try:
-                import ctypes
-                k32 = ctypes.windll.kernel32
-                k32.SetThreadPriority(k32.GetCurrentThread(), 2)  # THREAD_PRIORITY_HIGHEST
-            except Exception:
-                pass
         try:
             for chunk in self.source():
                 with self.lock:

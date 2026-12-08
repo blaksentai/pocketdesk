@@ -313,7 +313,8 @@ function showStreamInfo() {
   const size = m.size ? `${m.size[0]}×${m.size[1]}` : "";
   el.textContent = `Now: H.264 ${size} at up to ${m.fps} fps, encoded by ${ENCODERS[m.encoder] || m.encoder || "…"}, ` +
     `captured with ${m.capture === "dxgi" ? "DXGI" : "GDI"} · capture ${m.cap_ms} ms + encode ${m.enc_ms} ms per frame · ` +
-    `${(m.kbps / 1000).toFixed(1)} Mbit/s · ${fpsShown} fps arriving`;
+    `${(m.kbps / 1000).toFixed(1)} Mbit/s · ${fpsShown} fps arriving` +
+    (m.cpu != null ? ` · computer's processor ${m.cpu}% busy` : "");
 }
 async function onMessage(ev) {
   if (typeof ev.data !== "string") {
