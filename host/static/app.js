@@ -315,7 +315,8 @@ function showStreamInfo() {
   el.textContent = `Now: H.264 ${size} at up to ${m.fps} fps, encoded by ${ENCODERS[m.encoder] || m.encoder || "…"}, ` +
     `captured with ${m.capture === "dxgi" ? "DXGI" : "GDI"} · capture ${m.cap_ms} ms + encode ${m.enc_ms} ms${m.scale_ms != null ? ` (resize ${m.scale_ms}${CONVS[m.conv] || ""})` : ""} per frame · ` +
     `${(m.kbps / 1000).toFixed(1)} Mbit/s · ${fpsShown} fps arriving` +
-    (m.cpu != null ? ` · computer's processor ${m.cpu}% busy` : "");
+    (m.cpu != null ? ` · computer's processor ${m.cpu}% busy` +
+      (m.own_cpu != null ? ` (PocketDesk ${m.own_cpu}%, everything else ${Math.max(0, m.cpu - m.own_cpu)}%)` : "") : "");
 }
 async function onMessage(ev) {
   if (typeof ev.data !== "string") {

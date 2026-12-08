@@ -268,6 +268,20 @@ async def cad(request):
 
 # ------------------------------------------------------------------ WebSocket
 
+_proc_prev = None
+
+
+def own_cpu_percent():
+    """Share of the whole computer's processor that PocketDesk itself used since the last call."""
+    global _proc_prev
+    t = os.times()
+    now = (t.user + t.system, time.monotonic())
+    prev, _proc_prev = _proc_prev, now
+    if not prev or now[1] - prev[1] < 0.5:
+        return None
+    return round(100 * (now[0] - prev[0]) / (now[1] - prev[1]) / (os.cpu_count() or 1))
+
+
 _cpu_prev = None
 
 
@@ -432,7 +446,7 @@ class Session:
                                  "capture": v.get("capture"), "cap_ms": round(v.get("cap_ms", 0)),
                                  "enc_ms": round(v.get("enc_ms", 0)), "scale_ms": round(v.get("scale_ms", 0)), "conv": video.CONVERTER, "size": v.get("size"),
                                  "kbps": v["bitrate"] // 1000, "fps": self.fps,
-                                 "cpu": cpu_percent()})
+                                 "cpu": cpu_percent(), "own_cpu": own_cpu_percent()})
 
     async def stream(self):
         loop = asyncio.get_running_loop()
