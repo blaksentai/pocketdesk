@@ -343,6 +343,7 @@ class Session:
         self.video_mode = False  # watching: favour smoothness over the lowest delay
         self.input_at = 0.0       # when the phone last sent a touch, click or key
         self.user_locked, self.lock_check = False, 0.0
+        self.still_sent = False     # sharp still already sent for the current (unchanged) screen
         self.q_late = self.q_n = 0  # frames the phone saw delayed on the network / reported on
         self.late_n = self.ack_n = 0
         self.q_late = self.q_n = 0
@@ -518,6 +519,23 @@ class Session:
                         raise RuntimeError("capture froze")
                     digest = True
                     frame = (packets, size) if packets else None
+                    if packets:
+                        self.still_sent = False
+                    elif not self.still_sent and self.vstate["bitrate"] >= 1_000_000 and not self.ws.closed:
+                        # the screen stopped changing: send one sharp full-resolution picture
+                        self.still_sent = True
+                        st = await capture.still(loop, self.vstate, max(self.dim, 640))
+                        if st:
+                            data, (w, h), sview = st
+                            cur = control.cursor_pos()
+                            ncur = [(cur[0] - sview["left"]) / sview["width"], (cur[1] - sview["top"]) / sview["height"]] if cur else None
+                            await self.ws.send_json({"t": "frame", "fmt": "jpeg", "still": True, "view": sview, "cursor": ncur,
+                                                     "seq": self.last_seq, "ts": round(time.monotonic() * 1000),
+                                                     "rtt": round(self.rtt * 1000), "desk": capture.DESKTOP["name"],
+                                                     "locked": winsignin.is_locked_desktop(capture.DESKTOP["name"]),
+                                                     "w": w, "h": h, "q": 88})
+                            await self.ws.send_bytes(data)
+                            self.inflight.append(time.monotonic())
                     self.video_errors = 0
                     self.adapt_load(bool(packets))
                     await self.send_stats()

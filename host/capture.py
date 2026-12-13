@@ -211,6 +211,7 @@ def _capture_part(monitor_index, region, state):
             view = dict(left=l, top=t, width=r - l, height=b - t)
     t1 = time.monotonic()
     state["cap_ms"] = 0.8 * state.get("cap_ms", (t1 - t0) * 1000) + 0.2 * (t1 - t0) * 1000
+    state["last_arr"], state["last_view"] = arr, view   # for a sharp still once the screen stops changing
     return {"arr": arr, "view": view, "fresh": fresh, "at": t1}
 
 
@@ -222,7 +223,7 @@ def _encode_part(cap, max_dim, state):
     now = time.monotonic()
     force = state.pop("force_key", False)
     if fresh or force:
-        state["settle_until"] = now + 1.0  # keep encoding briefly after changes stop, so text sharpens
+        state["settle_until"] = now + 0.5  # keep encoding briefly after changes stop (then a sharp still follows)
     elif now > state.get("settle_until", 0):
         return None, None, view
     w, h = video.fit(arr.shape[1], arr.shape[0], max_dim)
@@ -294,6 +295,40 @@ async def grab_video(loop, monitor_index, region, max_dim, state):
             return await loop.run_in_executor(_executor, _capture_part, monitor_index, region, state)
         state["prefetch"] = {"key": key, "task": asyncio.ensure_future(later(max(0.0, enc_ms - cap_ms - 3) / 1000))}
     return await enc_job
+
+
+def _still(state, max_dim):
+    """The latest screen picture as a sharp JPEG: full resolution (up to what the phone can show)
+    and full colour detail, which video can't afford while things move."""
+    import numpy as np
+    arr, view = state.get("last_arr"), state.get("last_view")
+    if arr is None:
+        return None
+    h, w = arr.shape[:2]
+    s = min(1.0, max_dim / max(w, h))
+    tw, th = max(2, int(w * s)), max(2, int(h * s))
+    try:
+        import cv2
+        img = cv2.cvtColor(np.ascontiguousarray(arr), cv2.COLOR_BGRA2BGR)
+        if (tw, th) != (w, h):
+            img = cv2.resize(img, (tw, th), interpolation=cv2.INTER_AREA)
+        params = [cv2.IMWRITE_JPEG_QUALITY, 88]
+        if hasattr(cv2, "IMWRITE_JPEG_SAMPLING_FACTOR"):  # keep full colour detail (sharp coloured text)
+            params += [cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444]
+        ok, buf = cv2.imencode(".jpg", img, params)
+        data = buf.tobytes() if ok else None
+    except ImportError:
+        im = Image.frombuffer("RGBA", (w, h), np.ascontiguousarray(arr), "raw", "BGRA", 0, 1).convert("RGB")
+        if (tw, th) != (w, h):
+            im = im.resize((tw, th), Image.LANCZOS)
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=88, subsampling=0)
+        data = out.getvalue()
+    return (data, (tw, th), view) if data else None
+
+
+async def still(loop, state, max_dim):
+    return await loop.run_in_executor(_enc_executor, _still, state, max_dim)
 
 
 def close_video(state):

@@ -239,6 +239,7 @@ function handleVideo(m, data) {
 function onVideoFrame(frame) {
   const m = decMeta.shift();
   send({ t: "ack", q: m ? m.q : null });  // confirmed once decoded, so the PC never gets ahead of what this phone can decode
+  if (m && m.ts < stillTs) { frame.close(); return; }   // older than the sharp still on screen
   if (store.get("videoMode", false) && m && m.ts) { bufferFrame(frame, m); return; }
   flushPlayout();
   showFrame(frame, m);
@@ -302,7 +303,7 @@ function applyFrameMeta(m) {
   frames++; lastRtt = m.rtt;
 }
 
-let jpegSeq = 0, jpegShown = 0, lastStats = null;
+let jpegSeq = 0, jpegShown = 0, lastStats = null, stillTs = 0;
 const ENCODERS = { h264_nvenc: "NVIDIA graphics", h264_qsv: "Intel graphics (Quick Sync)", h264_amf: "AMD graphics",
   h264_mf: "Windows Media Foundation", h264_videotoolbox: "Apple VideoToolbox", libx264: "the processor (x264)",
   "libx264-fast": "the processor (x264, fastest setting)" };
@@ -340,6 +341,10 @@ async function onMessage(ev) {
     if (!m) return;
     if (m.fmt === "h264") { m.q = networkDelay(m); handleVideo(m, ev.data); return; }
     const id = ++jpegSeq;
+    if (m.still) {  // sharp picture of a screen that stopped changing: older video frames mustn't cover it
+      stillTs = m.ts;
+      while (playQ.length) playQ.shift().frame.close();
+    }
     try {
       const bmp = await createImageBitmap(new Blob([ev.data], { type: "image/jpeg" }));
       send({ t: "ack" });
