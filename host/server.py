@@ -655,6 +655,10 @@ async def ws_handler(request):
         return ws
     log.info("viewer connected: %s", client_ip(request))
     stay_awake(+1)
+    try:
+        await run_input(wake_display)
+    except Exception:
+        pass
     s = Session(ws)
     if "h264" in (first.get("codecs") or []) and video.AVAILABLE:
         s.codec = "h264"
@@ -684,35 +688,66 @@ async def ws_handler(request):
                 log.warning("bad message %s: %s", msg.data[:200], e)
                 await ws.send_json({"t": "error", "msg": str(e)})
     finally:
+        stay_awake(-1)  # first: the awaits below can be cut short when the connection drops
         task.cancel()
         keepalive.cancel()
         try:  # never leave a finger "stuck" on the screen
             await run_input(control.touch, "cancel", 0, 0)
-        except Exception:
+        except BaseException:
             pass
-        stay_awake(-1)
         log.info("viewer disconnected: %s", client_ip(request))
     return ws
 
 
 _viewers = 0
+_awake_until = 0.0
+AWAKE_EVERY = 20
 
 
 def stay_awake(delta):
     """While a phone is watching, keep the computer from sleeping and its screen from turning off
     (watching a video doesn't count as 'activity' to Windows, and a sleeping PC drops the phone).
-    Called on the event loop thread, which lives as long as the server."""
-    global _viewers
+    Kept for 2 minutes after the last phone leaves, since phones drop briefly (switching apps,
+    screen dimming): letting go at once could switch the screen straight off."""
+    global _viewers, _awake_until
     _viewers = max(0, _viewers + delta)
+    if not _viewers:
+        _awake_until = time.monotonic() + 120
+    _apply_awake()
+
+
+def _apply_awake():
+    """Runs on the event loop thread (the request belongs to the thread that makes it)."""
     if platform.system() != "Windows":
         return
     try:
         import ctypes
         ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x1, 0x2
-        flags = ES_CONTINUOUS | (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED if _viewers else 0)
-        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+        on = _viewers or time.monotonic() < _awake_until
+        ctypes.windll.kernel32.SetThreadExecutionState(
+            ES_CONTINUOUS | (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED if on else 0))
     except Exception:
         pass
+
+
+async def _keep_awake_loop(app):
+    """Repeat the request every 20 s, so nothing that clears it (a driver, a power plan change)
+    lets the screen go off for long while a phone is watching."""
+    async def loop():
+        while True:
+            await asyncio.sleep(AWAKE_EVERY)
+            _apply_awake()
+    app["awake_loop"] = asyncio.create_task(loop())
+
+
+def wake_display():
+    """A zero-distance mouse move: turns the computer's screen back on if it went off."""
+    if platform.system() == "Windows":
+        try:
+            import ctypes
+            ctypes.windll.user32.mouse_event(0x0001, 0, 0, 0, 0)  # MOUSEEVENTF_MOVE
+        except Exception:
+            pass
 
 
 # ------------------------------------------------------------------ app
@@ -739,6 +774,7 @@ def static_file(name, ctype=None):
 
 def make_app():
     app = web.Application(middlewares=[security_headers])
+    app.on_startup.append(_keep_awake_loop)
     app.router.add_get("/", index_page)
     app.router.add_get("/sw.js", static_file("sw.js", "application/javascript"))
     app.router.add_get("/manifest.webmanifest", static_file("manifest.webmanifest", "application/manifest+json"))
