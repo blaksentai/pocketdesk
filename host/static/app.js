@@ -410,6 +410,9 @@ function applyZoomPreset(p, silent) {
   if (p === "follow" || p === "fill") centerOnCursor(); else constrain();
   $("zoomBtn").querySelector("span").textContent = { fit: "Fit", fill: "Fill", follow: "Zoom" }[p];
   $("zoomBtn").classList.toggle("on", p !== "fit");
+  if (!silent && p !== "fit" && S.mode === "touch" && !store.get("zoomHint", false)) {
+    store.set("zoomHint", true); toast("Zoomed in: swipe to scroll, two fingers to move around", 4000);
+  }
   if (!silent) toast({ fit: "Whole screen", fill: "Fill phone · drag with two fingers to pan", follow: "Zoomed · view follows the pointer" }[p]);
   sendDim();
   draw();
@@ -532,11 +535,9 @@ stage.addEventListener("pointermove", (e) => {
   if (g.kind === "pending" && Math.hypot(x - g.x0, y - g.y0) > SLOP) { clearTimeout(g.long); g.kind = "move"; }
   if (g.kind === "tpend" && Math.hypot(x - g.x0, y - g.y0) > SLOP) {
     clearTimeout(g.long);
-    if (zoom > 1.01) g.kind = "pan";               // zoomed in: one finger moves around the picture
-    else {                                          // swipe: scroll what's under the finger
-      g.kind = "swipe"; g.axis = Math.abs(x - g.x0) > 2 * Math.abs(y - g.y0) ? "x" : "y"; g.samples = [];
-      const [nx, ny] = toNorm(g.x0, g.y0); send({ t: "move", x: nx, y: ny });
-    }
+    // swipe: scroll what's under the finger (zoomed in too: two fingers move around the picture)
+    g.kind = "swipe"; g.axis = Math.abs(x - g.x0) > 2 * Math.abs(y - g.y0) ? "x" : "y"; g.samples = [];
+    const [nx, ny] = toNorm(g.x0, g.y0); send({ t: "move", x: nx, y: ny });
   }
   if (g.kind === "hold" && Math.hypot(x - g.x0, y - g.y0) > SLOP) {  // long-press then drag
     const [nx, ny] = toNorm(g.x0, g.y0);
@@ -561,7 +562,9 @@ stage.addEventListener("pointermove", (e) => {
     const [a, b] = [...pts.values()];
     const d = Math.hypot(a.x - b.x, a.y - b.y), m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     if (!g.moved) {
-      if (Math.abs(d / g.d0 - 1) > 0.12) { g.moved = "pinch"; }
+      // touch mode, zoomed in: two fingers move around and zoom together, like a map
+      if (S.mode === "touch" && g.z0 > 1.01 && (Math.abs(d / g.d0 - 1) > 0.05 || Math.hypot(m.x - g.m0.x, m.y - g.m0.y) > 8)) g.moved = "pinch";
+      else if (Math.abs(d / g.d0 - 1) > 0.12) { g.moved = "pinch"; }
       else if (Math.hypot(m.x - g.m0.x, m.y - g.m0.y) > 12) { g.moved = "scroll"; g.lastMid = m; }
     }
     if (g.moved === "pinch") {
@@ -570,6 +573,9 @@ stage.addEventListener("pointermove", (e) => {
       const cx = (g.m0.x - g.ox0) / g.z0, cy = (g.m0.y - g.oy0) / g.z0;
       zoom = nz; ox = m.x - cx * nz; oy = m.y - cy * nz;
       zoomPreset = zoom > 1.01 ? "custom" : "fit";
+      if (zoom > 1.01 && S.mode === "touch" && !store.get("zoomHint", false)) {
+        store.set("zoomHint", true); toast("Zoomed in: swipe to scroll, two fingers to move around", 4000);
+      }
       constrain(); draw();
     } else if (g.moved === "scroll") {
       const sdy = m.y - g.lastMid.y, sdx = m.x - g.lastMid.x; g.lastMid = m;
