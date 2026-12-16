@@ -60,6 +60,7 @@
       <button data-pb="fwd" aria-label="Forward">⏩<small>Forward</small></button>
       <button data-pb="voldown" aria-label="Volume down">🔉</button>
       <button data-pb="volup" aria-label="Volume up">🔊</button>
+      <button data-pb="goto" aria-label="Go to a time">🕘<small>Go to</small></button>
       <button data-pb="full" aria-label="Full screen">⛶</button>
       <button data-pb="cc" aria-label="Captions">CC</button>
       <button data-pb="hide" aria-label="Hide player controls" class="dim">✕</button>
@@ -213,6 +214,25 @@
   <button class="btn primary" id="faDownload">⬇ Save to phone</button>
   <button class="btn" id="faShare">↗ Share… (WhatsApp, email, …)</button>
   <button class="btn" id="faOpen">🖥 Open on PC</button>
+</div>
+
+<div id="sheet-goto" class="sheet hidden">
+  <div class="grab"></div>
+  <h3>Go to a time</h3>
+  <p id="gtNow" class="muted small">Checking what's playing…</p>
+  <div id="gtScrub" class="gt-scrub hidden">
+    <input id="gtSlider" type="range" min="0" max="100" step="1" value="0">
+    <div class="gt-ends"><span id="gtPos">0:00</span><span id="gtDur">0:00</span></div>
+  </div>
+  <div id="gtDisplay" class="gt-display" aria-live="polite"></div>
+  <p class="muted small center-text" id="gtHint">Type the time: 6 3 3 3 0 gives 6:33:30</p>
+  <div class="gt-keys">
+    <button data-gt="1">1</button><button data-gt="2">2</button><button data-gt="3">3</button>
+    <button data-gt="4">4</button><button data-gt="5">5</button><button data-gt="6">6</button>
+    <button data-gt="7">7</button><button data-gt="8">8</button><button data-gt="9">9</button>
+    <button data-gt="clear" class="dim">Clear</button><button data-gt="0">0</button><button data-gt="back" class="dim">⌫</button>
+  </div>
+  <button id="gtGo" class="btn primary" disabled>Go</button>
 </div>
 
 <div id="sheet-media" class="sheet hidden">

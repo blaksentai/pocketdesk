@@ -16,3 +16,8 @@ pyobjc-framework-Quartz; sys_platform == "darwin"
 # Windows only, needed for the optional unlock service (winservice.py):
 pywin32; sys_platform == "win32"
 opencv-python-headless>=4.8; sys_platform == "win32"   # fast picture resizing for video
+# jump to a time in whatever is playing (Windows media sessions)
+winrt-runtime; sys_platform == "win32" and python_version >= "3.11"
+winrt-Windows.Media.Control; sys_platform == "win32" and python_version >= "3.11"
+winrt-Windows.Foundation; sys_platform == "win32" and python_version >= "3.11"
+winsdk; sys_platform == "win32" and python_version < "3.11"

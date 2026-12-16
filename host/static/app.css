@@ -220,3 +220,23 @@ textarea#clipText { width: 100%; border-radius: 12px; border: 1px solid var(--li
 .pb-steps button { font-size: 12px; height: 26px; min-width: 38px; color: var(--muted); }
 .pb-steps button.on { background: var(--accent); color: #fff; }
 body.typing .playerbar { display: none; }
+
+/* ---------- go to a time ---------- */
+.gt-display { text-align: center; font-size: 44px; font-weight: 600; letter-spacing: 1px; font-variant-numeric: tabular-nums; }
+.gt-display .unset { color: var(--muted); opacity: .45; }
+.gt-display .sep { color: var(--muted); margin: 0 1px; }
+.gt-display .unit { font-size: 14px; color: var(--muted); font-weight: 400; margin: 0 6px 0 2px; }
+.gt-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.gt-keys button {
+  height: 52px; font-size: 24px; border-radius: 12px; border: 1px solid var(--line);
+  background: var(--panel-2); color: inherit; cursor: pointer; touch-action: manipulation;
+}
+.gt-keys button:active { background: var(--accent); }
+.gt-keys button.dim { font-size: 16px; color: var(--muted); }
+.gt-scrub input { width: 100%; }
+.gt-ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.playerbar { width: calc(100% - 12px); max-width: 470px; }
+.pb-row button { flex: 1 1 0; min-width: 0; font-size: 19px; padding: 0 1px; }
+.pb-row button small { font-size: 8.5px; white-space: nowrap; }
+.pb-steps button { flex: 1 1 0; min-width: 0; }
+.pb-row button.big { flex-grow: 1.5; }

@@ -1,6 +1,9 @@
 """Volume, media playback keys, clipboard, and streaming the computer's sound to the phone."""
 import asyncio
 import concurrent.futures
+import json
+import os
+import sys
 import platform
 import re
 import shutil
@@ -349,9 +352,128 @@ def setup(app, require_auth, cfg, log, run_input):
     app.router.add_get("/api/volume", h_volume_get)
     app.router.add_post("/api/volume", h_volume_set)
     app.router.add_post("/api/media", h_media)
+
+    @require_auth
+    async def h_now(request):
+        if SYSTEM != "Windows":
+            return web.json_response({"ok": False, "error": "unsupported"})
+        try:
+            return web.json_response(await asyncio.to_thread(_smtc, "status"))
+        except Exception as e:
+            log.warning("media status: %s", e)
+            return web.json_response({"ok": False, "error": "failed", "detail": str(e)})
+
+    @require_auth
+    async def h_seek(request):
+        if SYSTEM != "Windows":
+            return web.json_response({"ok": False, "error": "unsupported"})
+        try:
+            secs = max(0.0, min(float((await request.json()).get("seconds")), 10 * 24 * 3600))
+        except Exception:
+            return web.json_response({"error": "say how many seconds in"}, status=400)
+        try:
+            r = await asyncio.to_thread(_smtc, "seek", secs)
+            log.info("jump to %.0f s: %s", secs, r.get("error") or "ok")
+            return web.json_response(r)
+        except Exception as e:
+            log.warning("media seek: %s", e)
+            return web.json_response({"ok": False, "error": "failed", "detail": str(e)})
+
+    app.router.add_get("/api/media/now", h_now)
+    app.router.add_post("/api/media/seek", h_seek)
     app.router.add_get("/api/clipboard", h_clip_get)
     app.router.add_post("/api/clipboard", h_clip_set)
     app.router.add_get("/audio", h_audio)
+
+
+# ------------------------------------------------------------------ jump to a time (Windows media sessions)
+HERE = os.path.dirname(os.path.abspath(__file__))
+_smtc_install = {"state": None}  # None, "installing", "done"
+
+
+def _console_python():
+    py = sys.executable
+    if os.path.basename(py).lower() == "pythonw.exe":
+        py = os.path.join(os.path.dirname(py), "python.exe")
+    return py
+
+
+def _run_as_signed_in_user(cmd, timeout):
+    """Running as the unlock service (SYSTEM), Windows' media list belongs to the person signed
+    in, so start the helper with their account and read what it prints."""
+    import win32api
+    import win32con
+    import win32event
+    import win32file
+    import win32pipe
+    import win32process
+    import win32profile
+    import win32security
+    import win32ts
+    session = win32ts.WTSGetActiveConsoleSessionId()
+    token = win32ts.WTSQueryUserToken(session)
+    sa = win32security.SECURITY_ATTRIBUTES()
+    sa.bInheritHandle = True
+    rd, wr = win32pipe.CreatePipe(sa, 0)
+    win32api.SetHandleInformation(rd, win32con.HANDLE_FLAG_INHERIT, 0)
+    si = win32process.STARTUPINFO()
+    si.dwFlags = win32con.STARTF_USESTDHANDLES
+    si.hStdOutput = si.hStdError = wr
+    si.lpDesktop = "winsta0\\default"
+    env = win32profile.CreateEnvironmentBlock(token, False)
+    line = subprocess.list2cmdline(cmd)
+    hp, ht, _, _ = win32process.CreateProcessAsUser(
+        token, None, line, None, None, True, win32con.CREATE_NO_WINDOW | win32con.CREATE_UNICODE_ENVIRONMENT,
+        env, HERE, si)
+    ht.Close()
+    wr.Close()
+    out = b""
+    try:
+        if win32event.WaitForSingleObject(hp, int(timeout * 1000)) != win32event.WAIT_OBJECT_0:
+            win32process.TerminateProcess(hp, 1)
+            raise TimeoutError("the media helper didn't answer")
+        while True:
+            try:
+                _, chunk = win32file.ReadFile(rd, 65536)
+            except Exception:
+                break
+            if not chunk:
+                break
+            out += chunk
+    finally:
+        rd.Close()
+        hp.Close()
+    return out
+
+
+def _smtc(*args):
+    cmd = [_console_python(), os.path.join(HERE, "smtc.py"), *map(str, args)]
+    import winsignin
+    if getattr(winsignin, "SYSTEM_MODE", False):
+        out = _run_as_signed_in_user(cmd, 15)
+    else:
+        out = subprocess.run(cmd, capture_output=True, timeout=15, creationflags=NO_WINDOW).stdout
+    lines = [l for l in out.decode(errors="replace").splitlines() if l.strip().startswith("{")]
+    if not lines:
+        raise OSError("the media helper gave no answer")
+    r = json.loads(lines[-1])
+    if r.get("error") == "missing" and _smtc_install["state"] is None:
+        threading.Thread(target=_install_smtc, daemon=True).start()
+        r["error"] = "installing"
+    elif r.get("error") == "missing":
+        r["error"] = "installing" if _smtc_install["state"] == "installing" else "missing"
+    return r
+
+
+def _install_smtc(log=None):
+    _smtc_install["state"] = "installing"
+    try:
+        subprocess.run([_console_python(), "-m", "pip", "install", "--disable-pip-version-check", "-q",
+                        *(["winrt-runtime", "winrt-Windows.Media.Control", "winrt-Windows.Foundation"]
+                          if sys.version_info >= (3, 11) else ["winsdk"])],
+                       capture_output=True, timeout=600, creationflags=NO_WINDOW)
+    finally:
+        _smtc_install["state"] = "done"
 
 
 def capabilities():

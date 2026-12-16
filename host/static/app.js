@@ -1471,10 +1471,105 @@ document.querySelectorAll("[data-pb]").forEach((b) => b.onclick = () => {
   else if (a === "play") pbMedia("play_pause");
   else if (a === "volup") pbMedia("volume_up");
   else if (a === "voldown") pbMedia("volume_down");
+  else if (a === "goto") openGoto();
   else if (a === "full") send({ t: "key", k: "f", mods: [] });
   else if (a === "cc") send({ t: "key", k: "c", mods: [] });
   else if (a === "hide") { store.set("playerBar", false); paintPlayerBar(); toast("Player controls hidden · turn them back on in Media", 3000); }
 });
+// Go to a time: type digits like a microwave (6 3 3 3 0 -> 6:33:30), or drag the slider.
+// The PC moves the player there through Windows' media controls (Chrome, Edge, Media Player…).
+let gtDigits = "", gtInfo = null, gtAt = 0, gtTimer = null, gtSliding = false;
+const hms = (t) => {
+  t = Math.max(0, Math.round(t)); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s).padStart(2, "0");
+};
+function gtValue() {
+  const d = gtDigits.padStart(6, "0");
+  return +d.slice(0, -4) * 3600 + +d.slice(-4, -2) * 60 + +d.slice(-2);
+}
+function appName(id) {
+  const k = (id || "").toLowerCase();
+  for (const [re, n] of [[/chrome/, "Chrome"], [/msedge|edge/, "Edge"], [/firefox/, "Firefox"], [/zunemusic|zunevideo|mediaplayer/, "Media Player"],
+    [/spotify/, "Spotify"], [/vlc/, "VLC"], [/netflix/, "Netflix"], [/brave/, "Brave"], [/opera/, "Opera"]]) if (re.test(k)) return n;
+  return (id || "").split("!").pop().replace(/\.exe$/i, "") || "The player";
+}
+function gtLive() {   // position now, moving on while it plays
+  if (!gtInfo || !gtInfo.ok) return 0;
+  const p = gtInfo.position + (gtInfo.playing ? (performance.now() - gtAt) / 1000 : 0);
+  return gtInfo.duration ? Math.min(p, gtInfo.duration) : p;
+}
+function paintGoto() {
+  const d = gtDigits.padStart(6, "0"), unset = d.length - gtDigits.length;   // leading digits not typed yet
+  const parts = [d.slice(0, -4), d.slice(-4, -2), d.slice(-2)], units = ["h", "m", "s"];
+  let i = 0, html = "";
+  parts.forEach((p, j) => {
+    for (const ch of p) html += `<span class="${i++ < unset ? "unset" : ""}">${ch}</span>`;
+    html += `<span class="unit">${units[j]}</span>`;
+  });
+  $("gtDisplay").innerHTML = html;
+  const v = gtValue(), info = gtInfo && gtInfo.ok ? gtInfo : null;
+  const past = info && info.duration > 0 && v > info.duration;
+  $("gtGo").disabled = !gtDigits || past || (info && !info.can_seek);
+  $("gtGo").textContent = past ? `Past the end (${hms(info.duration)})` : gtDigits ? `Go to ${hms(v)}` : "Go";
+  if (info && !gtSliding) {
+    $("gtScrub").classList.toggle("hidden", !(info.duration > 0 && info.can_seek));
+    $("gtSlider").max = Math.max(1, Math.round(info.duration)); $("gtSlider").value = Math.round(gtLive());
+    $("gtPos").textContent = hms(gtLive()); $("gtDur").textContent = hms(info.duration);
+  }
+}
+function gtExplain(r) {
+  const who = appName(r.app);
+  return {
+    nothing_playing: "Nothing is playing on the PC right now. Start the video, then try again.",
+    cannot_seek: `${who} isn't letting Windows jump to a time. Use Rewind and Forward instead.`,
+    refused: `${who} didn't accept the jump. Use Rewind and Forward instead.`,
+    installing: "Setting this up on your PC, one time only (about a minute)…",
+    missing: "Couldn't set up jumping to a time on the PC. Update PocketDesk and try again.",
+    unsupported: "Jumping to a time works with Windows PCs only.",
+  }[r.error] || "Couldn't reach the PC's media controls" + (r.detail ? ": " + r.detail : ".");
+}
+function showNow(r) {
+  gtInfo = r; gtAt = performance.now();
+  if (r.ok) {
+    const what = [r.title, appName(r.app)].filter(Boolean).join(" · ");
+    $("gtNow").textContent = (r.playing ? "▶ " : r.paused ? "⏸ " : "") + what + (r.duration ? `  ·  ${hms(r.position)} of ${hms(r.duration)}` : "");
+    if (!r.can_seek) $("gtNow").textContent += "  —  " + gtExplain({ ...r, error: "cannot_seek" });
+  } else $("gtNow").textContent = gtExplain(r);
+  paintGoto();
+}
+async function refreshNow() {
+  try { showNow(await api("/api/media/now")); } catch (e) { $("gtNow").textContent = e.message; }
+}
+function openGoto() {
+  gtDigits = ""; gtInfo = null; $("gtNow").textContent = "Checking what's playing…"; $("gtScrub").classList.add("hidden");
+  openSheet("sheet-goto"); paintGoto(); refreshNow();
+  clearInterval(gtTimer);
+  gtTimer = setInterval(() => {
+    if ($("sheet-goto").classList.contains("hidden")) { clearInterval(gtTimer); return; }
+    if (gtInfo && gtInfo.error === "installing") refreshNow();
+    else paintGoto();
+  }, 1000);
+}
+async function gotoTime(secs) {
+  haptic(10);
+  $("gtNow").textContent = `Jumping to ${hms(secs)}…`;
+  try {
+    const r = await api("/api/media/seek", { method: "POST", body: JSON.stringify({ seconds: secs }) });
+    if (r.ok) { showNow(r); toast(`Jumped to ${hms(secs)}`); closeSheets(); }
+    else { showNow(r); if (!r.title && !r.app) $("gtNow").textContent = gtExplain(r); }
+  } catch (e) { $("gtNow").textContent = e.message; }
+}
+document.querySelectorAll("[data-gt]").forEach((b) => b.onclick = () => {
+  haptic(5);
+  const k = b.dataset.gt;
+  if (k === "back") gtDigits = gtDigits.slice(0, -1);
+  else if (k === "clear") gtDigits = "";
+  else if (gtDigits.length < 7 && !(gtDigits === "" && k === "0")) gtDigits += k;
+  paintGoto();
+});
+$("gtGo").onclick = () => gotoTime(gtValue());
+$("gtSlider").oninput = (e) => { gtSliding = true; $("gtPos").textContent = hms(+e.target.value); };
+$("gtSlider").onchange = (e) => { gtSliding = false; gotoTime(+e.target.value); };
 $("setPlayerBar").onchange = (e) => { store.set("playerBar", e.target.checked); paintPlayerBar(); };
 $("setPlayerKind").onchange = (e) => { store.set("playerKind", e.target.value); };
 paintPlayerBar();
