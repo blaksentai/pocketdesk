@@ -240,3 +240,9 @@ body.typing .playerbar { display: none; }
 .pb-row button small { font-size: 8.5px; white-space: nowrap; }
 .pb-steps button { flex: 1 1 0; min-width: 0; }
 .pb-row button.big { flex-grow: 1.5; }
+
+.pb-row.pb-small button { height: 34px; font-size: 16px; }
+.pb-row button b { font-size: 15px; line-height: 22px; font-weight: 600; }
+.speed-grid button.on { background: var(--accent); color: #fff; }
+#vqChips .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pb-row button { line-height: 24px; } .pb-row button.big { font-size: 19px; }

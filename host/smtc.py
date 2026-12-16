@@ -6,6 +6,7 @@ its own small process, in the signed-in person's account, and prints one line of
 
     python smtc.py status         -> {"ok": true, "title": ..., "position": s, "duration": s, ...}
     python smtc.py seek 23610     -> {"ok": true, "position": 23610, ...}
+    python smtc.py rate 1.5       -> {"ok": true, "rate": 1.5, ...}  (players that allow it)
 """
 import asyncio
 import datetime
@@ -59,7 +60,17 @@ async def _describe(s):
         "playing": status == 4, "paused": status == 5,
         "position": round(min(max(0.0, pos - start), duration or pos), 2), "duration": round(duration, 2),
         "can_seek": bool(pi.controls.is_playback_position_enabled),
+        "rate": _rate(pi), "can_rate": bool(pi.controls.is_playback_rate_enabled),
     }
+
+
+def _rate(pi):
+    try:
+        r = pi.playback_rate
+        r = getattr(r, "value", r)  # an optional number
+        return round(float(r), 2) if r else None
+    except Exception:
+        return None
 
 
 async def main(argv):
@@ -75,14 +86,24 @@ async def main(argv):
         target = max(0.0, float(argv[1]))
         start = _secs(s.get_timeline_properties().start_time)
         if not s.get_playback_info().controls.is_playback_position_enabled:
-            return {"ok": False, "error": "cannot_seek", **(await _describe(s))}
+            return {**(await _describe(s)), "ok": False, "error": "cannot_seek"}
         done = await s.try_change_playback_position_async(int((start + target) * 1e7))
         if not done:
-            return {"ok": False, "error": "refused", **(await _describe(s))}
+            return {**(await _describe(s)), "ok": False, "error": "refused"}
         await asyncio.sleep(0.4)  # let the player report its new position
         d = await _describe(s)
         if abs(d["position"] - target) > 5:
             d["position"] = target
+        return d
+    if argv[:1] == ["rate"]:
+        rate = max(0.1, min(float(argv[1]), 16.0))
+        if not s.get_playback_info().controls.is_playback_rate_enabled:
+            return {**(await _describe(s)), "ok": False, "error": "cannot_rate"}
+        if not await s.try_change_playback_rate_async(rate):
+            return {**(await _describe(s)), "ok": False, "error": "cannot_rate"}
+        await asyncio.sleep(0.3)
+        d = await _describe(s)
+        d["rate"] = d["rate"] or rate
         return d
     return await _describe(s)
 

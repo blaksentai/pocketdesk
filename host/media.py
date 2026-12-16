@@ -379,6 +379,23 @@ def setup(app, require_auth, cfg, log, run_input):
             log.warning("media seek: %s", e)
             return web.json_response({"ok": False, "error": "failed", "detail": str(e)})
 
+    @require_auth
+    async def h_rate(request):
+        if SYSTEM != "Windows":
+            return web.json_response({"ok": False, "error": "unsupported"})
+        try:
+            rate = float((await request.json()).get("rate"))
+        except Exception:
+            return web.json_response({"error": "say what speed"}, status=400)
+        try:
+            r = await asyncio.to_thread(_smtc, "rate", rate)
+            log.info("speed %.2fx: %s", rate, r.get("error") or "ok")
+            return web.json_response(r)
+        except Exception as e:
+            log.warning("media speed: %s", e)
+            return web.json_response({"ok": False, "error": "failed", "detail": str(e)})
+
+    app.router.add_post("/api/media/rate", h_rate)
     app.router.add_get("/api/media/now", h_now)
     app.router.add_post("/api/media/seek", h_seek)
     app.router.add_get("/api/clipboard", h_clip_get)

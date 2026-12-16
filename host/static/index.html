@@ -58,9 +58,13 @@
       <button data-pb="back" aria-label="Rewind">⏪<small>Rewind</small></button>
       <button data-pb="play" aria-label="Play or pause" class="big">⏯<small>Play/Pause</small></button>
       <button data-pb="fwd" aria-label="Forward">⏩<small>Forward</small></button>
+      <button data-pb="goto" aria-label="Go to a time">🕘<small>Go to</small></button>
+      <button data-pb="speed" aria-label="Playback speed"><b id="pbRate">1×</b><small>Speed</small></button>
+      <button data-pb="quality" aria-label="Video quality"><b id="pbQual">Auto</b><small>Quality</small></button>
+    </div>
+    <div class="pb-row pb-small">
       <button data-pb="voldown" aria-label="Volume down">🔉</button>
       <button data-pb="volup" aria-label="Volume up">🔊</button>
-      <button data-pb="goto" aria-label="Go to a time">🕘<small>Go to</small></button>
       <button data-pb="full" aria-label="Full screen">⛶</button>
       <button data-pb="cc" aria-label="Captions">CC</button>
       <button data-pb="hide" aria-label="Hide player controls" class="dim">✕</button>
@@ -218,6 +222,31 @@
   <button class="btn primary" id="faDownload">⬇ Save to phone</button>
   <button class="btn" id="faShare">↗ Share… (WhatsApp, email, …)</button>
   <button class="btn" id="faOpen">🖥 Open on PC</button>
+</div>
+
+<div id="sheet-speed" class="sheet hidden">
+  <div class="grab"></div>
+  <h3>Playback speed</h3>
+  <p id="spNote" class="muted small">Checking the player…</p>
+  <div class="gt-keys speed-grid">
+    <button data-rate="0.5">0.5×</button><button data-rate="0.75">0.75×</button><button data-rate="1">1×</button>
+    <button data-rate="1.25">1.25×</button><button data-rate="1.5">1.5×</button><button data-rate="1.75">1.75×</button>
+    <button data-rate="2">2×</button><button data-rate="2.5">2.5×</button><button data-rate="3">3×</button>
+    <button data-rate="4">4×</button><button data-rstep="-1" class="dim">Slower</button><button data-rstep="1" class="dim">Faster</button>
+  </div>
+</div>
+
+<div id="sheet-vq" class="sheet hidden">
+  <div class="grab"></div>
+  <h3>Video quality</h3>
+  <h4>Picture on this phone</h4>
+  <div class="chips" id="vqChips">
+    <button class="chip" data-vq="auto">Auto</button><button class="chip" data-vq="35">Data saver</button>
+    <button class="chip" data-vq="60">Balanced</button><button class="chip" data-vq="85">Sharp</button>
+  </div>
+  <p class="muted small">Sharp looks best on good Wi-Fi. Auto lowers it by itself when the connection struggles.</p>
+  <h4>The video's own quality (1080p, 720p…)</h4>
+  <p class="muted small">Players don't let other apps choose this. Set it in the player itself: on YouTube tap ⚙ (Settings) at the bottom right of the video, then Quality. Long-press to get the magnifier for small buttons.</p>
 </div>
 
 <div id="sheet-goto" class="sheet hidden">

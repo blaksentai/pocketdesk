@@ -195,7 +195,7 @@ function connect() {
     lastDimSent = wantedDim();
     resetDecoder();
     const video = store.get("videoMode", false);
-    ws.send(JSON.stringify({ t: "auth", token, monitor: S.monitor, quality: video ? "auto" : S.quality, video,
+    ws.send(JSON.stringify({ t: "auth", token, monitor: S.monitor, quality: S.quality, video,
       fps: video ? (canVideo ? 60 : 30) : S.fps, dim: lastDimSent, codecs: canVideo ? ["h264"] : [] }));
     setStatus(info.hostname, "ok");
   };
@@ -1128,7 +1128,7 @@ async function updateNudge() {
     if (d.available && d.installed) toast("A PocketDesk update is available: More › Settings › Updates", 5000);
   } catch {}
 }
-$("setQuality").onchange = (e) => { const v = e.target.value === "auto" ? "auto" : +e.target.value; save("quality", v); send({ t: "cfg", quality: v }); };
+$("setQuality").onchange = (e) => { const v = e.target.value === "auto" ? "auto" : +e.target.value; save("quality", v); send({ t: "cfg", quality: v }); paintQuality(); };
 $("setFps").onchange = (e) => { save("fps", +e.target.value); send({ t: "cfg", fps: +e.target.value }); };
 $("setEngine").onchange = (e) => {
   store.set("engine", e.target.value);
@@ -1431,7 +1431,7 @@ $("setVideo").onchange = (e) => {
   store.set("videoMode", e.target.checked);
   store.set("playerBar", e.target.checked); paintPlayerBar();
   const fps = streamCodec === "h264" ? 60 : 30;
-  send({ t: "cfg", fps: e.target.checked ? fps : S.fps, quality: e.target.checked ? "auto" : S.quality, video: e.target.checked });
+  send({ t: "cfg", fps: e.target.checked ? fps : S.fps, quality: S.quality, video: e.target.checked });
   toast(e.target.checked ? `Video mode on: up to ${fps} frames per second` : "Video mode off");
 };
 
@@ -1475,6 +1475,8 @@ document.querySelectorAll("[data-pb]").forEach((b) => b.onclick = () => {
   else if (a === "volup") pbMedia("volume_up");
   else if (a === "voldown") pbMedia("volume_down");
   else if (a === "goto") openGoto();
+  else if (a === "speed") openSpeed();
+  else if (a === "quality") openQuality();
   else if (a === "full") send({ t: "key", k: "f", mods: [] });
   else if (a === "cc") send({ t: "key", k: "c", mods: [] });
   else if (a === "hide") { store.set("playerBar", false); paintPlayerBar(); toast("Player controls hidden · turn them back on in Media", 3000); }
@@ -1573,6 +1575,91 @@ document.querySelectorAll("[data-gt]").forEach((b) => b.onclick = () => {
 $("gtGo").onclick = () => gotoTime(gtValue());
 $("gtSlider").oninput = (e) => { gtSliding = true; $("gtPos").textContent = hms(+e.target.value); };
 $("gtSlider").onchange = (e) => { gtSliding = false; gotoTime(+e.target.value); };
+// Playback speed: through Windows' media controls when the player allows it, otherwise the
+// player's own keys (YouTube: Shift+> / Shift+< in 0.25 steps up to 2×; VLC: = then ] / [ in 0.1 steps).
+const RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
+let curRate = 1, rateInfo = null;
+const fmtRate = (r) => (Math.round(r * 100) / 100) + "×";
+function paintRate() {
+  $("pbRate").textContent = fmtRate(curRate);
+  document.querySelectorAll("[data-rate]").forEach((b) => b.classList.toggle("on", Math.abs(+b.dataset.rate - curRate) < 0.01));
+}
+function rateByKeys(r) {
+  const kind = store.get("playerKind", "5");
+  if (kind === "10") return "Netflix, Prime Video and Disney+ have no speed keys: use the speed button in the player itself.";
+  if (kind === "vlc") {
+    send({ t: "key", k: "=", mods: [] });
+    const n = Math.round(Math.abs(r - 1) / 0.1);
+    if (n) send({ t: "key", k: r > 1 ? "]" : "[", mods: [], n });
+    return null;
+  }
+  if (r > 2) return "YouTube's speed keys stop at 2×. For more, the player itself has to allow it (⚙ → Playback speed → Custom).";
+  send({ t: "key", k: ",", mods: ["shift"], n: 8 });                       // down to the slowest (0.25×)…
+  const n = Math.round((r - 0.25) / 0.25);
+  if (n) send({ t: "key", k: ".", mods: ["shift"], n });                   // …then up to the speed asked for
+  return null;
+}
+async function setRate(r) {
+  haptic(8);
+  r = Math.max(0.25, Math.min(4, r));
+  $("spNote").textContent = `Setting ${fmtRate(r)}…`;
+  let res = null;
+  try { res = await api("/api/media/rate", { method: "POST", body: JSON.stringify({ rate: r }) }); } catch (e) { res = { ok: false }; }
+  if (res && res.ok) {
+    curRate = res.rate || r; paintRate(); speedNote(res); toast(`Speed ${fmtRate(curRate)}`); return;
+  }
+  if (res && res.error === "nothing_playing") { $("spNote").textContent = gtExplain(res); return; }
+  const why = rateByKeys(r);
+  if (why) { $("spNote").textContent = why; toast(why, 4000); return; }
+  curRate = r; paintRate();
+  $("spNote").textContent = `Sent ${fmtRate(r)} using the player's speed keys. Tap the video first if nothing changed.`;
+  toast(`Speed ${fmtRate(r)}`);
+}
+function speedNote(r) {
+  rateInfo = r;
+  const kind = store.get("playerKind", "5");
+  if (r && r.ok && r.can_rate) $("spNote").textContent = `${appName(r.app)} lets the PC set its speed directly, up to 4×.`;
+  else if (kind === "10") $("spNote").textContent = "Netflix, Prime Video and Disney+ have no speed keys: use the player's own speed button.";
+  else if (kind === "vlc") $("spNote").textContent = "Uses VLC's speed keys (about 0.1× a press).";
+  else $("spNote").textContent = "Uses YouTube's speed keys, which go up to 2×. Tap the video first so the keys reach it.";
+}
+async function openSpeed() {
+  paintRate(); openSheet("sheet-speed"); $("spNote").textContent = "Checking the player…";
+  try {
+    const r = await api("/api/media/now");
+    if (r.ok && r.rate) { curRate = r.rate; paintRate(); }
+    speedNote(r);
+  } catch (e) { speedNote(null); }
+}
+document.querySelectorAll("[data-rate]").forEach((b) => b.onclick = () => setRate(+b.dataset.rate));
+document.querySelectorAll("[data-rstep]").forEach((b) => b.onclick = () => {
+  const up = +b.dataset.rstep > 0;
+  if (rateInfo && rateInfo.can_rate) {
+    const next = up ? RATES.find((x) => x > curRate + 0.01) : [...RATES].reverse().find((x) => x < curRate - 0.01);
+    return setRate(next || curRate);
+  }
+  // one press of the player's own key
+  const kind = store.get("playerKind", "5");
+  if (kind === "vlc") { send({ t: "key", k: up ? "]" : "[", mods: [] }); curRate = Math.max(0.1, curRate + (up ? 0.1 : -0.1)); }
+  else if (kind === "10") { toast(rateByKeys(1)); return; }
+  else { send({ t: "key", k: up ? "." : ",", mods: ["shift"] }); curRate = Math.max(0.25, Math.min(2, curRate + (up ? 0.25 : -0.25))); }
+  haptic(6); paintRate();
+});
+
+// Video quality: the picture streamed to this phone (the player's own resolution is set in the player)
+const QUAL = { auto: "Auto", 35: "Saver", 60: "Medium", 85: "Sharp" };
+function paintQuality() {
+  $("pbQual").textContent = QUAL[S.quality] || "Auto";
+  document.querySelectorAll("[data-vq]").forEach((b) => b.classList.toggle("on", String(S.quality) === b.dataset.vq));
+}
+function openQuality() { paintQuality(); openSheet("sheet-vq"); }
+document.querySelectorAll("[data-vq]").forEach((b) => b.onclick = () => {
+  const v = b.dataset.vq === "auto" ? "auto" : +b.dataset.vq;
+  save("quality", v); send({ t: "cfg", quality: v }); $("setQuality").value = String(v);
+  haptic(6); paintQuality(); toast(`Picture quality: ${b.textContent}`);
+});
+paintQuality();
+
 $("setPlayerBar").onchange = (e) => { store.set("playerBar", e.target.checked); paintPlayerBar(); };
 $("setPlayerKind").onchange = (e) => { store.set("playerKind", e.target.value); };
 paintPlayerBar();
