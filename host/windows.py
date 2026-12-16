@@ -39,32 +39,86 @@ if SYSTEM == "Windows":
             user32.GetWindowRect(hwnd, ctypes.byref(r))
         return r
 
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                    ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    user32.GetWindow.restype = wintypes.HWND
+    user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetWindowLongW.restype = ctypes.c_long
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+
+    class _WINDOWPLACEMENT(ctypes.Structure):
+        _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("showCmd", wintypes.UINT),
+                    ("ptMinPosition", wintypes.POINT), ("ptMaxPosition", wintypes.POINT),
+                    ("rcNormalPosition", wintypes.RECT)]
+
+    _APP_NAMES = {"chrome": "Chrome", "msedge": "Edge", "firefox": "Firefox", "explorer": "File Explorer",
+                  "applicationframehost": "", "code": "VS Code", "winword": "Word", "excel": "Excel",
+                  "powerpnt": "PowerPoint", "outlook": "Outlook", "olk": "Outlook", "vlc": "VLC",
+                  "spotify": "Spotify", "discord": "Discord", "steam": "Steam", "notepad": "Notepad",
+                  "windowsterminal": "Terminal", "teams": "Teams", "ms-teams": "Teams", "brave": "Brave"}
+
+    def _app_name(hwnd):
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        h = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(1024)
+            if not kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return ""
+            exe = buf.value.replace("/", "\\").rsplit("\\", 1)[-1].rsplit(".", 1)[0]
+            return _APP_NAMES.get(exe.lower(), exe)
+        finally:
+            kernel32.CloseHandle(h)
+
     def _list():
+        """Like Alt+Tab: every app window, minimized ones included, without hidden helpers."""
         out = []
         cloaked = wintypes.DWORD()
+        GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE = -20, 0x80, 0x40000, 0x08000000
 
         @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
         def cb(hwnd, _):
-            if not user32.IsWindowVisible(hwnd):
-                return True
-            n = user32.GetWindowTextLengthW(hwnd)
-            if n == 0:
-                return True
-            dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4)  # DWMWA_CLOAKED
-            if cloaked.value:
-                return True
-            buf = ctypes.create_unicode_buffer(n + 1)
-            user32.GetWindowTextW(hwnd, buf, n + 1)
-            r = _rect(hwnd)
-            if r.right - r.left < 80 or r.bottom - r.top < 60:
-                return True
-            out.append(dict(id=str(hwnd), title=buf.value, app="", left=r.left, top=r.top,
-                            width=r.right - r.left, height=r.bottom - r.top,
-                            minimized=bool(user32.IsIconic(hwnd))))
+            try:
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                n = user32.GetWindowTextLengthW(hwnd)
+                if n == 0:
+                    return True
+                ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & 0xFFFFFFFF
+                if not ex & WS_EX_APPWINDOW:
+                    if ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) or user32.GetWindow(hwnd, 4):  # GW_OWNER
+                        return True
+                cloaked.value = 0
+                dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4)  # DWMWA_CLOAKED
+                if cloaked.value:
+                    return True
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                minimized = bool(user32.IsIconic(hwnd))
+                if minimized:  # a minimized window is a tiny strip off screen: use its normal size
+                    wp = _WINDOWPLACEMENT()
+                    wp.length = ctypes.sizeof(wp)
+                    user32.GetWindowPlacement(hwnd, ctypes.byref(wp))
+                    r = wp.rcNormalPosition
+                else:
+                    r = _rect(hwnd)
+                    if r.right - r.left < 80 or r.bottom - r.top < 60:
+                        return True
+                out.append(dict(id=str(hwnd), title=buf.value, app=_app_name(hwnd), left=r.left, top=r.top,
+                                width=r.right - r.left, height=r.bottom - r.top, minimized=minimized))
+            except Exception:
+                pass
             return True
 
         user32.EnumWindows(cb, 0)
-        return [w for w in out if w["title"] not in ("Program Manager",)]
+        return [w for w in out if w["title"] not in ("Program Manager", "Windows Input Experience")]
 
     def _activate(wid, maximize):
         hwnd = int(wid)

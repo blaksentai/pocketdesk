@@ -986,7 +986,7 @@ async function openApps() {
     for (const w of windows) {
       const b = el("button", windowMode && windowMode.id === w.id ? "on" : "");
       b.appendChild(el("b", null, w.title));
-      b.appendChild(el("span", null, `${w.app ? w.app + " · " : ""}${w.width}×${w.height}`));
+      b.appendChild(el("span", null, `${w.app ? w.app + " · " : ""}${w.minimized ? "minimized" : w.width + "×" + w.height}`));
       b.onclick = () => { send({ t: "window", id: w.id, maximize: true }); setWindowMode(w); closeSheets(); };
       list.appendChild(b);
     }
@@ -1000,6 +1000,9 @@ function setWindowMode(w, silent) {
   applyZoomPreset("fit", true);
 }
 $("exitWindow").onclick = () => setWindowMode(null);
+// Windows' own Task view (Win+Tab) and Show desktop (Win+D): reach any window, even over a full-screen video
+$("taskView").onclick = () => { if (windowMode) setWindowMode(null); send({ t: "key", k: "tab", mods: ["win"] }); closeSheets(); toast("Tap the window you want", 2000); };
+$("showDesktop").onclick = () => { if (windowMode) setWindowMode(null); send({ t: "key", k: "d", mods: ["win"] }); closeSheets(); };
 
 // ---- power
 const PWR = {
