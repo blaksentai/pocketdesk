@@ -1435,7 +1435,7 @@ $("setVideo").onchange = (e) => {
 // On-screen player controls: skip, play/pause, volume, full screen, captions for whatever is playing
 let pbStep = store.get("pbStep", 10);
 function paintPlayerBar() {
-  $("playerBar").classList.toggle("hidden", !store.get("playerBar", !!store.get("videoMode", false)));
+  $("playerBar").classList.toggle("hidden", !store.get("playerBar", true));
   document.querySelectorAll("[data-step]").forEach((b) => b.classList.toggle("on", +b.dataset.step === pbStep));
   $("setPlayerBar").checked = !$("playerBar").classList.contains("hidden");
   $("setPlayerKind").value = store.get("playerKind", "5");
