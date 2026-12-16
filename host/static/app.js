@@ -31,6 +31,7 @@ function setToken(t, stay) {
 let info = null;
 let ws = null, wsOpen = false, reconnectTimer = null, offlineTimer = null;
 let bitmap = null, meta = null, view = null;      // view = logical rect of the frame
+let lastTap = null;                                // where you last tapped (normalized), to keep in sight while typing
 let cursor = null, cursorLocalUntil = 0;           // normalized cursor within view
 // Trackpad moves not yet confirmed by the PC. The phone shows: PC's real position + these,
 // so it keeps correcting itself while you move instead of drifting until you stop.
@@ -78,12 +79,27 @@ const haptic = (ms = 10) => navigator.vibrate && navigator.vibrate(ms);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // keep layout in sync with the on-screen keyboard
+// (if the browser slides the page up for the keyboard instead of resizing it, follow the slide)
+let lastVh = 0;
 function syncViewport() {
-  const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  const vv = window.visualViewport;
+  const h = vv ? vv.height : window.innerHeight;
   document.documentElement.style.setProperty("--vh", h + "px");
+  document.documentElement.style.setProperty("--vt", (vv ? Math.max(0, vv.offsetTop) : 0) + "px");
+  const shrank = lastVh && h < lastVh * 0.85;   // the keyboard opened
+  lastVh = h;
   resizeCanvas();
+  // keep what you're typing in sight: the spot you last tapped (usually the text box)
+  const spot = S.mode === "trackpad" ? cursor : lastTap;
+  if (shrank && kbOpen && spot && view && zoom > 1.01) {
+    const s = scale();
+    ox = stageW / 2 - spot[0] * view.width * s;
+    oy = stageH * 0.6 - spot[1] * view.height * s;
+    constrain(); draw();
+  }
 }
 (window.visualViewport || window).addEventListener("resize", syncViewport);
+if (window.visualViewport) window.visualViewport.addEventListener("scroll", syncViewport);
 window.addEventListener("orientationchange", () => setTimeout(syncViewport, 300));
 document.addEventListener("gesturestart", (e) => e.preventDefault());
 
@@ -446,6 +462,24 @@ function toNorm(px, py) {
 }
 
 let drawQueued = false;
+let loupe = null;   // magnifier above the finger while long-pressing / dragging in touch mode
+function drawLoupe(x, y, s) {
+  const R = 58, L = Math.max(s * 2.5, s + 1.5);   // radius and magnified scale
+  let cy = y - R - 46;
+  if (cy - R < 4) cy = y + R + 46;                // no room above the finger: show it below
+  const cx = clamp(x, R + 4, stageW - R - 4);
+  const px = (x - ox) / s, py = (y - oy) / s;     // the point under the finger, in screen pixels
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.closePath();
+  ctx.fillStyle = "#000"; ctx.fill(); ctx.clip();
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bitmap, cx - px * L, cy - py * L, view.width * L, view.height * L);
+  ctx.strokeStyle = "rgba(255,59,48,.9)"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(cx - 10, cy); ctx.lineTo(cx + 10, cy); ctx.moveTo(cx, cy - 10); ctx.lineTo(cx, cy + 10); ctx.stroke();
+  ctx.restore();
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.strokeStyle = "#fffd"; ctx.lineWidth = 2.5; ctx.shadowColor = "#000a"; ctx.shadowBlur = 6; ctx.stroke(); ctx.shadowBlur = 0;
+}
 function draw() {
   if (drawQueued) return;
   drawQueued = true;
@@ -465,6 +499,7 @@ function draw() {
       ctx.beginPath(); ctx.arc(ripple.x, ripple.y, 14 + 18 * k, 0, Math.PI * 2);
       ctx.strokeStyle = `rgba(76,141,255,${0.9 * (1 - k)})`; ctx.lineWidth = 3; ctx.stroke();
     }
+    if (loupe) drawLoupe(loupe.x, loupe.y, s);
   });
 }
 function drawCursor(x, y) {
@@ -506,7 +541,7 @@ stage.addEventListener("pointerdown", (e) => {
     stopFling();
     g = { kind: "tpend", t0: p.t, x0: p.x, y0: p.y, maxPts: 1 };
     touchRipple(p.x, p.y);
-    g.long = setTimeout(() => { if (g && g.kind === "tpend") { g.kind = "hold"; haptic(25); touchRipple(g.x0, g.y0); } }, LONG_MS);
+    g.long = setTimeout(() => { if (g && g.kind === "tpend") { g.kind = "hold"; haptic(25); touchRipple(g.x0, g.y0); loupe = { x: g.x0, y: g.y0 }; draw(); } }, LONG_MS);
   } else if (pts.size === 1) {
     g = { kind: "pending", t0: p.t, x0: p.x, y0: p.y, maxPts: 1 };
     g.long = setTimeout(() => {
@@ -517,7 +552,7 @@ stage.addEventListener("pointerdown", (e) => {
       }
     }, LONG_MS);
   } else if (pts.size === 2 && g && ["pending", "move", "tpend", "swipe", "hold", "done"].includes(g.kind)) {
-    clearTimeout(g.long); clearTimeout(g.start);
+    clearTimeout(g.long); clearTimeout(g.start); loupe = null;
     const [a, b] = [...pts.values()];
     g = {
       kind: "two", t0: g.t0, maxPts: 2, moved: false,
@@ -560,6 +595,7 @@ stage.addEventListener("pointermove", (e) => {
       relMove(dx, dy, dt);
     } else if (g.kind === "drag") {
       const [nx, ny] = toNorm(x, y); setLocalCursor(nx, ny); send({ t: "move", x: nx, y: ny });
+      loupe = { x: clamp(x, 0, stageW), y: clamp(y, 0, stageH) }; draw();
     } else { // touch mode pan
       ox += dx; oy += dy; constrain(); draw();
     }
@@ -600,12 +636,14 @@ function endPointer(e) {
   const p0 = pts.get(e.pointerId);
   if (!p0) return;
   pts.delete(e.pointerId);
+  if (loupe) { loupe = null; draw(); }
   if (!g) return;
   const dur = performance.now() - g.t0;
   if (pts.size > 0) return; // wait until all fingers are up
   clearTimeout(g.long); clearTimeout(g.start);
   if (g.kind === "tpend") {                       // a tap
     const [nx, ny] = toNorm(g.x0, g.y0);
+    lastTap = [nx, ny];
     if (nativeTouch()) { send({ t: "touch", a: "down", x: nx, y: ny }); send({ t: "touch", a: "up", x: nx, y: ny }); }
     else send({ t: "btn", b: "left", a: "click", x: nx, y: ny });
     haptic(8); g = null; return;
@@ -744,8 +782,8 @@ function toggleKeyboard() {
   if (kbOpen) { kb.blur(); return; }
   kb.style.pointerEvents = "auto"; resetKb(); kb.focus({ preventScroll: true });
 }
-kb.addEventListener("focus", () => { kbOpen = true; tb("keyboard").classList.add("on"); });
-kb.addEventListener("blur", () => { kbOpen = false; kb.style.pointerEvents = "none"; tb("keyboard").classList.remove("on"); });
+kb.addEventListener("focus", () => { kbOpen = true; document.body.classList.add("typing"); tb("keyboard").classList.add("on"); });
+kb.addEventListener("blur", () => { kbOpen = false; document.body.classList.remove("typing"); kb.style.pointerEvents = "none"; tb("keyboard").classList.remove("on"); });
 
 // ---- special keys bar with sticky modifiers (tap = once, double-tap = lock)
 const MODS = [["ctrl", "Ctrl"], ["alt", "Alt"], ["shift", "Shift"], ["cmd", "Win/⌘"]];
@@ -1388,10 +1426,58 @@ $("muteBtn").onclick = async () => {
 };
 $("setVideo").onchange = (e) => {
   store.set("videoMode", e.target.checked);
+  store.set("playerBar", e.target.checked); paintPlayerBar();
   const fps = streamCodec === "h264" ? 60 : 30;
   send({ t: "cfg", fps: e.target.checked ? fps : S.fps, quality: e.target.checked ? "auto" : S.quality, video: e.target.checked });
   toast(e.target.checked ? `Video mode on: up to ${fps} frames per second` : "Video mode off");
 };
+
+// On-screen player controls: skip, play/pause, volume, full screen, captions for whatever is playing
+let pbStep = store.get("pbStep", 10);
+function paintPlayerBar() {
+  $("playerBar").classList.toggle("hidden", !store.get("playerBar", !!store.get("videoMode", false)));
+  document.querySelectorAll("[data-step]").forEach((b) => b.classList.toggle("on", +b.dataset.step === pbStep));
+  $("setPlayerBar").checked = !$("playerBar").classList.contains("hidden");
+  $("setPlayerKind").value = store.get("playerKind", "5");
+}
+// how a player skips: plain arrows (5 s or 10 s a press), or VLC's modifier jumps
+function skipKeys(sec) {
+  const kind = store.get("playerKind", "5");
+  if (kind === "vlc") {
+    if (sec >= 300) return { mods: ["ctrl", "alt"], n: Math.round(sec / 300) };  // 5 min jumps
+    if (sec >= 60) return { mods: ["ctrl"], n: Math.round(sec / 60) };            // 1 min
+    if (sec >= 10) return { mods: ["alt"], n: Math.round(sec / 10) };             // 10 s
+    return { mods: ["shift"], n: 1 };                                             // 3 s
+  }
+  return { mods: [], n: Math.max(1, Math.round(sec / +kind)) };
+}
+const fmtStep = (s) => s >= 3600 ? s / 3600 + " h" : s >= 60 ? s / 60 + " min" : s + " s";
+function skip(dir) {
+  const { mods, n } = skipKeys(pbStep);
+  send({ t: "key", k: dir < 0 ? "left" : "right", mods, n });
+  if (n > 40) toast(`Skipping ${dir < 0 ? "back" : "ahead"} ${fmtStep(pbStep)}…`, 1500);
+}
+const pbMedia = (key) => api("/api/media", { method: "POST", body: JSON.stringify({ key }) })
+  .then(() => { if (key.startsWith("volume") && !$("sheet-media").classList.contains("hidden")) refreshVolume(); })
+  .catch((e) => toast(e.message));
+document.querySelectorAll("[data-step]").forEach((b) => b.onclick = () => {
+  pbStep = +b.dataset.step; store.set("pbStep", pbStep); haptic(6); paintPlayerBar();
+});
+document.querySelectorAll("[data-pb]").forEach((b) => b.onclick = () => {
+  haptic(8);
+  const a = b.dataset.pb;
+  if (a === "back") skip(-1);
+  else if (a === "fwd") skip(1);
+  else if (a === "play") pbMedia("play_pause");
+  else if (a === "volup") pbMedia("volume_up");
+  else if (a === "voldown") pbMedia("volume_down");
+  else if (a === "full") send({ t: "key", k: "f", mods: [] });
+  else if (a === "cc") send({ t: "key", k: "c", mods: [] });
+  else if (a === "hide") { store.set("playerBar", false); paintPlayerBar(); toast("Player controls hidden · turn them back on in Media", 3000); }
+});
+$("setPlayerBar").onchange = (e) => { store.set("playerBar", e.target.checked); paintPlayerBar(); };
+$("setPlayerKind").onchange = (e) => { store.set("playerKind", e.target.value); };
+paintPlayerBar();
 
 // Sound: 8-bit mu-law mono from the PC, played through Web Audio with a small buffer
 let audio = null;

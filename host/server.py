@@ -655,7 +655,11 @@ class Session:
             else:
                 control.scroll(m.get("dx", 0), m.get("dy", 0))
         elif t == "key":
-            control.key(m["k"], m.get("a", "press"), m.get("mods", []))
+            n = max(1, min(int(m.get("n", 1)), 800))  # repeated presses: the player bar's long skips
+            for i in range(n):
+                control.key(m["k"], m.get("a", "press"), m.get("mods", []))
+                if i + 1 < n:
+                    time.sleep(0.012)
         elif t == "text":
             control.type_text(m["s"])
 

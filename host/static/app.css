@@ -26,7 +26,7 @@ button { font: inherit; color: inherit; }
 .small { font-size: 13px; }
 .error { color: var(--danger); min-height: 1.2em; margin: 0; }
 
-.screen { position: fixed; inset: 0; height: var(--vh); }
+.screen { position: fixed; left: 0; right: 0; top: var(--vt, 0px); height: var(--vh); }
 .center { display: grid; place-items: center; padding: 24px; }
 .card {
   width: 100%; max-width: 360px; background: var(--panel); border: 1px solid var(--line);
@@ -110,7 +110,7 @@ input[type=password], input[type=url], select {
 .key.sc { font-weight: 500; color: #cdd3e0; }
 
 #kbInput {
-  position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; font-size: 16px;
+  position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; font-size: 16px;  /* at the top: the browser never scrolls to show it */
   border: 0; padding: 0; resize: none; pointer-events: none;
 }
 
@@ -195,3 +195,28 @@ input[type=text] {
 .center-text { text-align: center; }
 textarea#clipText { width: 100%; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--text);
   padding: 12px; font-family: inherit; font-size: 16px; -webkit-user-select: text; user-select: text; resize: vertical; }
+
+/* ---------- on-screen player controls ---------- */
+.playerbar {
+  position: absolute; left: 50%; transform: translateX(-50%);
+  bottom: calc(var(--tb) + var(--safe-b) + 8px); z-index: 5;
+  background: #0b0d12d9; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--line); border-radius: 16px; padding: 4px 6px;
+  display: flex; flex-direction: column; gap: 2px; max-width: calc(100% - 12px);
+  touch-action: manipulation; user-select: none; -webkit-user-select: none;
+}
+.playerbar.hidden { display: none; }
+.pb-row, .pb-steps { display: flex; justify-content: center; gap: 2px; }
+.playerbar button {
+  background: none; border: 0; color: var(--fg, #fff); font-size: 20px; min-width: 40px; height: 40px;
+  border-radius: 10px; padding: 0 4px; cursor: pointer;
+}
+.playerbar button:active { background: var(--panel-2); }
+.playerbar button.big { font-size: 24px; }
+.pb-row button { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; }
+.pb-row button small { font-size: 9px; color: var(--muted); line-height: 1; margin-top: 1px; }
+.pb-row button:has(small) { height: 48px; }
+.playerbar button.dim { color: var(--muted); font-size: 16px; }
+.pb-steps button { font-size: 12px; height: 26px; min-width: 38px; color: var(--muted); }
+.pb-steps button.on { background: var(--accent); color: #fff; }
+body.typing .playerbar { display: none; }

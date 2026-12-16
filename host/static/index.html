@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#0b0d12">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -47,6 +47,23 @@
   <div id="stage">
     <canvas id="canvas"></canvas>
     <div id="spinner" class="spinner"></div>
+  </div>
+
+  <div id="playerBar" class="playerbar hidden">
+    <div class="pb-steps" id="pbSteps">
+      <button data-step="5">5s</button><button data-step="10">10s</button><button data-step="30">30s</button>
+      <button data-step="60">1m</button><button data-step="1800">30m</button><button data-step="3600">1h</button>
+    </div>
+    <div class="pb-row">
+      <button data-pb="back" aria-label="Rewind">⏪<small>Rewind</small></button>
+      <button data-pb="play" aria-label="Play or pause" class="big">⏯<small>Play/Pause</small></button>
+      <button data-pb="fwd" aria-label="Forward">⏩<small>Forward</small></button>
+      <button data-pb="voldown" aria-label="Volume down">🔉</button>
+      <button data-pb="volup" aria-label="Volume up">🔊</button>
+      <button data-pb="full" aria-label="Full screen">⛶</button>
+      <button data-pb="cc" aria-label="Captions">CC</button>
+      <button data-pb="hide" aria-label="Hide player controls" class="dim">✕</button>
+    </div>
   </div>
 
   <div id="status" class="status">
@@ -216,6 +233,15 @@
   <p class="muted small" id="soundNote"></p>
   <p class="small" id="soundState"></p>
   <label class="field row"><span>🎬 Video mode (smoother picture for watching)</span><input id="setVideo" type="checkbox"></label>
+  <label class="field row"><span>⏯ Player controls on screen</span><input id="setPlayerBar" type="checkbox"></label>
+  <label class="field"><span>The video player I'm watching in</span>
+    <select id="setPlayerKind">
+      <option value="5">YouTube or most websites (arrow keys skip 5 s)</option>
+      <option value="10">Netflix, Prime Video, Disney+ (arrow keys skip 10 s)</option>
+      <option value="vlc">VLC</option>
+    </select>
+  </label>
+  <p class="muted small">Skip, full screen and captions are sent as keyboard shortcuts, so tap the video once first to make sure its window is in front.</p>
 </div>
 
 <div id="sheet-clipboard" class="sheet hidden">
