@@ -4,6 +4,8 @@ Pillow>=10.0
 pynput>=1.7.6
 # smooth H.264 video streaming (without it, PocketDesk streams pictures)
 av>=12
+# Windows: 16.1+ adds graphics-chip capture/resizing (ddagrab, scale_d3d11) and Intel QSV encoding
+av>=16.1; sys_platform == "win32" and python_version >= "3.10"
 # fast screen capture on Windows (DXGI Desktop Duplication); GDI is used without it
 dxcam>=0.0.5; sys_platform == "win32"
 # hear the computer's sound on the phone (Windows and Linux)

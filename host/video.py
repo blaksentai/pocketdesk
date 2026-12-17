@@ -210,9 +210,17 @@ class Encoder:
         raise RuntimeError("no H.264 encoder available")
 
     def encode(self, bgra):
-        """bgra: HxWx4 uint8 array of any size (scaled here). Returns [(bytes, is_key)]."""
+        """bgra: HxWx4 uint8 array of any size (scaled here), or a VideoFrame already at the
+        encoder's size (from the graphics chip). Returns [(bytes, is_key)]."""
         t0 = time.monotonic()
-        frame = self._convert(bgra)
+        if isinstance(bgra, av.VideoFrame):
+            frame = bgra if bgra.format.name == self.pix_fmt else bgra.reformat(format=self.pix_fmt)
+            try:
+                frame.time_base = self.ctx.time_base  # our timestamps are in ms: don't rescale them
+            except Exception:
+                pass
+        else:
+            frame = self._convert(bgra)
         self.scale_s = time.monotonic() - t0   # resizing + colour conversion part of the encode time
         frame.pts = int((time.monotonic() - self.t0) * 1000)
         if self.force_key:

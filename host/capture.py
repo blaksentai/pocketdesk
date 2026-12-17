@@ -8,10 +8,14 @@ import time
 
 import platform
 
+import logging
+
 import mss
 from PIL import Image
 
 import winsignin
+
+log = logging.getLogger("pocketdesk.capture")
 
 SYSTEM = platform.system()
 _local = threading.local()
@@ -46,6 +50,7 @@ def reset_executor():
     _executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="capture")
     _enc_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="encode")
     _dxgi["obj"] = None  # owned by the stuck thread; don't touch it
+    _gpu["obj"] = None
     old.shutdown(wait=False, cancel_futures=True)
     old_enc.shutdown(wait=False, cancel_futures=True)
 
@@ -136,6 +141,7 @@ _dxgi_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_nam
 
 
 def _dxgi_grab_here(mon):
+    _gpu_close_here()  # one screen duplication at a time
     if _dxgi["obj"] is None:
         _dxgi["obj"] = _DXGI()
     return _dxgi["obj"].grab(mon)
@@ -161,9 +167,153 @@ def _dxgi_grab(mon):
         raise
 
 
-def _capture_part(monitor_index, region, state):
+# ------------------------------------------------------------------ graphics-chip capture
+class _GPU:
+    """Windows: the whole capture on the graphics chip. FFmpeg's ddagrab takes the screen with
+    Desktop Duplication straight into graphics memory, scale_d3d11 shrinks it there and converts
+    it to the encoder's colour format (NV12), and only that small picture comes back: no
+    full-size copy into main memory and no resizing on the processor."""
+
+    def __init__(self):
+        import av
+        self.av = av
+        self.c = self.frames = self.key = self.prev = None
+
+    def grab(self, out_idx, crop, size):
+        key = (out_idx, crop, size)
+        if key != self.key:
+            self.close()
+            self.c = self.av.open(self.graph(out_idx, crop, size), format="lavfi")
+            self.frames = self.c.decode(video=0)
+            self.key = key
+            log.info("capturing on the graphics chip: screen %d%s -> %dx%d", out_idx,
+                     " (part %dx%d)" % crop[2:] if crop else "", *size)
+        frame = next(self.frames)
+        sig = bytes(frame.planes[0]) + bytes(frame.planes[1])  # unchanged screen: same picture
+        fresh = sig != self.prev
+        self.prev = sig
+        return frame, fresh
+
+    @staticmethod
+    def graph(out_idx, crop, size):
+        # framerate 120 with dup_frames: a frame is always ready within ~8 ms, changed or not
+        src = (f"ddagrab=output_idx={out_idx}:framerate=120:draw_mouse=0:dup_frames=1"
+               ":output_fmt=bgra:allow_fallback=1")
+        if crop:
+            src += ":video_size=%dx%d:offset_x=%d:offset_y=%d" % (crop[2], crop[3], crop[0], crop[1])
+        return f"{src},scale_d3d11=width={size[0]}:height={size[1]}:format=nv12,hwdownload,format=nv12"
+
+    def close(self):
+        if self.c is not None:
+            try:
+                self.c.close()
+            except Exception:
+                pass
+        self.c = self.frames = self.key = self.prev = None
+
+
+_gpu = {"obj": None, "retry_at": 0.0, "fails": 0, "error": None, "off": False, "outputs": {}}
+
+
+def _gpu_close_here():
+    if _gpu["obj"] is not None:
+        _gpu["obj"].close()
+
+
+def _gpu_grab_here(out_idx, crop, size):
+    obj = _dxgi["obj"]
+    if obj is not None:  # one screen duplication at a time
+        _dxgi["obj"] = None
+        obj.close()
+    if _gpu["obj"] is None:
+        _gpu["obj"] = _GPU()
+    return _gpu["obj"].grab(out_idx, crop, size)
+
+
+def _gpu_usable():
+    if SYSTEM != "Windows" or _gpu["off"] or time.monotonic() < _gpu["retry_at"]:
+        return False
+    if DESKTOP["name"] not in (None, "Default"):
+        return False  # the lock screen / UAC desktop: the processor path handles those
+    try:
+        import av
+        have = getattr(av, "filters_available", None) or getattr(getattr(av, "filter", None), "filters_available", None)
+        if have is not None and not {"ddagrab", "scale_d3d11"} <= set(have):
+            _gpu["off"], _gpu["error"] = True, "this video library has no graphics-chip capture (needs PyAV 16.1+)"
+            log.info("graphics-chip capture unavailable: %s", _gpu["error"])
+            return False
+    except ImportError:
+        return False
+    return True
+
+
+def _gpu_output(mon):
+    """ddagrab's output_idx: the monitor's place among the first graphics adapter's outputs."""
+    key = (mon["left"], mon["top"], mon["width"], mon["height"])
+    if key not in _gpu["outputs"]:
+        import dxcam
+        found = None
+        for d, outs in enumerate(dxcam.DXFactory().outputs):
+            for o, out in enumerate(outs):
+                out.update_desc()
+                r = out.desc.DesktopCoordinates
+                if (r.left, r.top, r.right - r.left, r.bottom - r.top) == key:
+                    found = (d, o)
+        if found is None or found[0] != 0:
+            raise RuntimeError("screen isn't on the main graphics adapter")
+        _gpu["outputs"][key] = found[1]
+    return _gpu["outputs"][key]
+
+
+def _gpu_capture(mon, region, max_dim, state, t0):
+    import video
+    view = dict(left=mon["left"], top=mon["top"], width=mon["width"], height=mon["height"])
+    crop = None
+    if region:
+        l = max(region["left"], mon["left"])
+        t = max(region["top"], mon["top"])
+        r = min(region["left"] + region["width"], mon["left"] + mon["width"])
+        b = min(region["top"] + region["height"], mon["top"] + mon["height"])
+        if r - l > 40 and b - t > 40:
+            x, y = (l - mon["left"]) // 2 * 2, (t - mon["top"]) // 2 * 2
+            crop = (x, y, (r - l) // 2 * 2, (b - t) // 2 * 2)
+            view = dict(left=l, top=t, width=r - l, height=b - t)
+    src_w, src_h = (crop[2], crop[3]) if crop else (mon["width"], mon["height"])
+    size = video.fit(src_w, src_h, max_dim)
+    out_idx = _dxgi_executor.submit(_gpu_output, mon).result(timeout=5)
+    frame, fresh = _dxgi_executor.submit(_gpu_grab_here, out_idx, crop, size).result(timeout=3)
+    t1 = time.monotonic()
+    _gpu["fails"] = 0
+    state["capture"] = "gpu"
+    state["cap_ms"] = 0.8 * state.get("cap_ms", (t1 - t0) * 1000) + 0.2 * (t1 - t0) * 1000
+    state["last_arr"], state["last_view"], state["still_src"] = None, view, (mon, view)
+    return {"frame": frame, "arr": None, "view": view, "fresh": fresh, "at": t1}
+
+
+def _gpu_failed(e):
+    global _dxgi_executor
+    _gpu["fails"] += 1
+    msg = f"{type(e).__name__}: {e}"
+    if isinstance(e, concurrent.futures.TimeoutError):
+        # stuck inside the graphics driver: leave that thread behind and don't try again this run
+        _gpu["off"], _gpu["obj"], _dxgi["obj"] = True, None, None
+        old, _dxgi_executor = _dxgi_executor, concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="dxgi")
+        old.shutdown(wait=False, cancel_futures=True)
+        msg = "the graphics chip stopped answering"
+    else:
+        obj, _gpu["obj"] = _gpu["obj"], None
+        if obj is not None:
+            _dxgi_executor.submit(obj.close)
+    if msg != _gpu["error"]:
+        log.warning("graphics-chip capture failed (%s): using the processor", msg)
+    _gpu["error"] = msg
+    # a desktop switch or a driver hiccup passes: try again soon; keeps failing: much later
+    _gpu["retry_at"] = time.monotonic() + (20 if _gpu["fails"] < 3 else 600)
+
+
+def _capture_part(monitor_index, region, state, max_dim=None):
     """Capture the screen for video, on the capture thread. state keeps the last picture and
-    timings between calls."""
+    timings between calls. With max_dim (video), the graphics chip is tried first."""
     import numpy as np
     t0 = time.monotonic()
     name, changed = winsignin.sync_desktop()
@@ -172,9 +322,17 @@ def _capture_part(monitor_index, region, state):
         del _local.sct
         state.pop("last", None)
     DESKTOP["name"] = name
+    if changed and _gpu["obj"] is not None:  # the lock screen came or went: start the duplication afresh
+        _dxgi_executor.submit(_gpu_close_here)
     sct = _sct()
     mons = sct.monitors
     mon = mons[monitor_index] if 0 < monitor_index < len(mons) else mons[1]
+    if max_dim and _gpu_usable():
+        try:
+            return _gpu_capture(mon, region, max_dim, state, t0)
+        except Exception as e:
+            _gpu_failed(e)
+            t0 = time.monotonic()
     full, how = None, "gdi"
     try:
         full = _dxgi_grab(mon)
@@ -219,14 +377,14 @@ def _encode_part(cap, max_dim, state):
     """H.264-encode a captured picture, on the encoder thread. Returns (packets, (w, h, codec), view)."""
     import numpy as np
     import video
-    arr, view, fresh = cap["arr"], cap["view"], cap["fresh"]
+    arr, view, fresh, frame = cap["arr"], cap["view"], cap["fresh"], cap.get("frame")
     now = time.monotonic()
     force = state.pop("force_key", False)
     if fresh or force:
         state["settle_until"] = now + 0.5  # keep encoding briefly after changes stop (then a sharp still follows)
     elif now > state.get("settle_until", 0):
         return None, None, view
-    w, h = video.fit(arr.shape[1], arr.shape[0], max_dim)
+    w, h = (frame.width, frame.height) if frame is not None else video.fit(arr.shape[1], arr.shape[0], max_dim)
     enc = state.get("enc")
     if enc is None or (enc.width, enc.height) != (w, h) or enc.bitrate != state["bitrate"] or enc.fps != state["fps"]:
         if enc:
@@ -238,7 +396,7 @@ def _encode_part(cap, max_dim, state):
         enc.force_key = True
     t1 = time.monotonic()  # time the encoding only, not starting an encoder
     try:
-        packets = enc.encode(np.ascontiguousarray(arr))
+        packets = enc.encode(frame if frame is not None else np.ascontiguousarray(arr))
     except Exception:
         enc.fail()
         state["enc"] = None
@@ -269,7 +427,7 @@ async def grab_video(loop, monitor_index, region, max_dim, state):
     When the computer can't capture and encode a whole frame within one frame's time, the next
     capture runs on its own thread while this frame is encoded, timed to finish just as the
     encoder is free: frames then take as long as the slower step instead of both added up."""
-    key = (monitor_index, repr(region))
+    key = (monitor_index, repr(region), max_dim)
     cap, carry = None, False
     pf = state.pop("prefetch", None)
     if pf is not None:
@@ -283,7 +441,7 @@ async def grab_video(loop, monitor_index, region, max_dim, state):
         else:
             carry = got["fresh"]
     if cap is None:
-        cap = await loop.run_in_executor(_executor, _capture_part, monitor_index, region, state)
+        cap = await loop.run_in_executor(_executor, _capture_part, monitor_index, region, state, max_dim)
         cap["fresh"] = cap["fresh"] or carry
     enc_job = loop.run_in_executor(_enc_executor, _encode_part, cap, max_dim, state)
     cap_ms, enc_ms = state.get("cap_ms", 0), state.get("enc_ms", 0)
@@ -292,7 +450,7 @@ async def grab_video(loop, monitor_index, region, max_dim, state):
         async def later(delay):
             if delay > 0:
                 await asyncio.sleep(delay)
-            return await loop.run_in_executor(_executor, _capture_part, monitor_index, region, state)
+            return await loop.run_in_executor(_executor, _capture_part, monitor_index, region, state, max_dim)
         state["prefetch"] = {"key": key, "task": asyncio.ensure_future(later(max(0.0, enc_ms - cap_ms - 3) / 1000))}
     return await enc_job
 
@@ -302,6 +460,10 @@ def _still(state, max_dim):
     and full colour detail, which video can't afford while things move."""
     import numpy as np
     arr, view = state.get("last_arr"), state.get("last_view")
+    if arr is None and state.get("still_src"):
+        mon, view = state["still_src"]
+        shot = _sct().grab(dict(left=view["left"], top=view["top"], width=view["width"], height=view["height"]))
+        arr = np.frombuffer(shot.bgra, np.uint8).reshape(shot.size[1], shot.size[0], 4)
     if arr is None:
         return None
     h, w = arr.shape[:2]

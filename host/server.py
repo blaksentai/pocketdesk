@@ -39,6 +39,12 @@ from aiohttp import WSMsgType, web
 
 import concurrent.futures
 
+if __name__ == "__main__":  # started for real (not just test-imported by the updater): before PyAV loads
+    import bootstrap
+    _BOOT_NOTE = bootstrap.upgrade_av()
+else:
+    _BOOT_NOTE = None
+
 import auth
 import capture
 import control
@@ -460,7 +466,8 @@ class Session:
                                  "capture": v.get("capture"), "cap_ms": round(v.get("cap_ms", 0)),
                                  "enc_ms": round(v.get("enc_ms", 0)), "scale_ms": round(v.get("scale_ms", 0)), "conv": video.CONVERTER, "conv_info": video.CONV_INFO, "size": v.get("size"),
                                  "kbps": v["bitrate"] // 1000, "fps": self.fps,
-                                 "cpu": cpu_percent(), "own_cpu": own_cpu_percent()})
+                                 "cpu": cpu_percent(), "own_cpu": own_cpu_percent(),
+                                 "gpu_note": capture._gpu["error"] if v.get("capture") != "gpu" else None})
 
     async def stream(self):
         loop = asyncio.get_running_loop()
@@ -859,6 +866,9 @@ def main():
                              maxBytes=1 << 20, backupCount=1, encoding="utf-8")
     fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logging.getLogger().addHandler(fh)
+    if _BOOT_NOTE:
+        log.info("%s", _BOOT_NOTE)
+    log.info("video library %s", getattr(getattr(video, "av", None), "__version__", "not installed"))
     CFG.update(auth.load_config())
     if "password_hash" not in CFG:
         print("No password set. Run:  python server.py --set-password")
