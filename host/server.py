@@ -812,7 +812,7 @@ def make_app():
     app.router.add_post("/api/cad", cad)
     app.router.add_get("/ws", ws_handler)
     files.setup(app, require_auth, CFG, log)
-    updater.setup(app, require_auth, CFG)
+    updater.setup(app, require_auth, CFG, viewers=lambda: _viewers)
     media.setup(app, require_auth, CFG, log, run_input)
     app.router.add_static("/s/", STATIC)
     return app

@@ -225,8 +225,50 @@ def restart():
     os._exit(0)
 
 
-def setup(app, require_auth, cfg):
+AUTO_EVERY = 3600       # look for a new version this often (seconds)
+AUTO_IDLE = 300         # ...and install it once no phone has been connected for this long
+
+
+def setup(app, require_auth, cfg, viewers=lambda: 0):
     busy = asyncio.Lock()
+    auto = {"last_check": 0.0, "idle_since": None, "pending": None, "last_error": None}
+
+    async def auto_loop(_app):
+        """Update by itself: check GitHub every hour; when there's a new version, install it once
+        nobody has been using PocketDesk for 5 minutes (installing restarts it)."""
+        async def loop():
+            await asyncio.sleep(120)  # let the PC settle after starting
+            while True:
+                try:
+                    now = time.monotonic()
+                    if viewers():
+                        auto["idle_since"] = None
+                    elif auto["idle_since"] is None:
+                        auto["idle_since"] = now
+                    if cfg.get("auto_update", True):
+                        if now - auto["last_check"] >= AUTO_EVERY:
+                            auto["last_check"] = now
+                            st = await checked()
+                            auto["pending"] = st.get("latest") if st.get("available") else None
+                        idle = auto["idle_since"] is not None and now - auto["idle_since"] >= AUTO_IDLE
+                        if auto["pending"] and idle and not busy.locked():
+                            log.info("updating automatically to %s", auto["pending"]["sha"][:7])
+                            async with busy:
+                                try:
+                                    await asyncio.to_thread(apply, cfg)
+                                except Exception as e:
+                                    auto["pending"], auto["last_error"] = None, str(e)
+                                    log.warning("automatic update failed: %s", e)
+                                    continue
+                            restart()
+                except Exception:
+                    log.exception("automatic update check")
+                await asyncio.sleep(30)
+        task = asyncio.create_task(loop())
+        yield
+        task.cancel()
+
+    app.cleanup_ctx.append(auto_loop)
 
     async def checked():
         # name lookups and some network setups can stall past urllib's own timeout: answer anyway
@@ -240,7 +282,20 @@ def setup(app, require_auth, cfg):
 
     @require_auth
     async def h_status(request):
-        return web.json_response(await checked())
+        st = await checked()
+        st["auto"] = cfg.get("auto_update", True)
+        if auto["last_error"]:
+            st["auto_error"] = auto["last_error"]
+        return web.json_response(st)
+
+    @require_auth
+    async def h_auto(request):
+        on = bool((await request.json()).get("auto"))
+        disk = auth.load_config()
+        disk["auto_update"] = cfg["auto_update"] = on
+        auth.save_config(disk)
+        auto["last_check"] = 0.0  # check soon after it's turned on
+        return web.json_response({"auto": on})
 
     @require_auth
     async def h_token(request):
@@ -272,3 +327,4 @@ def setup(app, require_auth, cfg):
     app.router.add_get("/api/update", h_status)
     app.router.add_post("/api/update", h_token)
     app.router.add_post("/api/update/apply", h_apply)
+    app.router.add_post("/api/update/auto", h_auto)

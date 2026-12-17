@@ -1080,7 +1080,14 @@ function openSettings() {
 
 // ------------------------------------------------------------------ updates
 const fmtDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+$("setAutoUpdate").onchange = async (e) => {
+  try {
+    await api("/api/update/auto", { method: "POST", body: JSON.stringify({ auto: e.target.checked }) });
+    toast(e.target.checked ? "Updates will install by themselves when you're not using PocketDesk" : "Automatic updates off");
+  } catch (err) { toast(err.message); e.target.checked = !e.target.checked; }
+};
 function showUpdate(d) {
+  if ("auto" in d) $("setAutoUpdate").checked = !!d.auto;
   const cur = d.installed, nw = d.latest;
   let msg = cur ? `Installed: ${cur.message} (${fmtDate(cur.date)}).` : "Installed version unknown (set up from a ZIP).";
   if (d.error) msg += " " + d.error;
