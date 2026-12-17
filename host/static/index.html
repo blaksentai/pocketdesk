@@ -49,7 +49,9 @@
     <div id="spinner" class="spinner"></div>
   </div>
 
+  <button id="pbPill" class="pb-pill hidden" aria-label="Show player controls">⏯</button>
   <div id="playerBar" class="playerbar hidden">
+    <div class="pb-grip" title="Drag to move"></div>
     <div class="pb-steps" id="pbSteps">
       <button data-step="5">5s</button><button data-step="10">10s</button><button data-step="30">30s</button>
       <button data-step="60">1m</button><button data-step="1800">30m</button><button data-step="3600">1h</button>
@@ -67,6 +69,7 @@
       <button data-pb="volup" aria-label="Volume up">🔊</button>
       <button data-pb="full" aria-label="Full screen">⛶</button>
       <button data-pb="cc" aria-label="Captions">CC</button>
+      <button data-pb="min" aria-label="Shrink player controls" class="dim">⌄</button>
       <button data-pb="hide" aria-label="Hide player controls" class="dim">✕</button>
     </div>
   </div>

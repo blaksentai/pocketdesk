@@ -247,3 +247,16 @@ body.typing .playerbar { display: none; }
 #vqChips .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .pb-row button { line-height: 24px; } .pb-row button.big { font-size: 19px; }
 #stage.desk { cursor: default; }
+
+/* the player bar can be shrunk to a small button and dragged anywhere */
+.pb-grip { height: 10px; margin: -2px auto 0; width: 44px; border-radius: 4px; cursor: grab; touch-action: none;
+  background: linear-gradient(var(--muted), var(--muted)) center / 32px 3px no-repeat; opacity: .6; }
+.playerbar.placed { transform: none; bottom: auto; }
+.playerbar.mini { display: none; }
+.pb-pill {
+  position: absolute; z-index: 5; width: 46px; height: 46px; border-radius: 50%; font-size: 20px;
+  right: 8px; top: 42%; background: #0b0d12cc; border: 1px solid var(--line); color: #fff;
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); opacity: .7; cursor: pointer; touch-action: none;
+}
+.pb-pill:hover { opacity: 1; }
+.pb-pill.hidden { display: none; }

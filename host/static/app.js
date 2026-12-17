@@ -9,7 +9,10 @@ const store = {
   del(k) { localStorage.removeItem("pd." + k); },
 };
 
-const HAS_MOUSE = matchMedia("(pointer: fine)").matches && !matchMedia("(pointer: coarse)").matches;
+// a computer with a mouse or touchpad (touchscreen laptops included), not a phone or tablet
+const IS_PHONE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+  || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);   // iPads say they're Macs
+const HAS_MOUSE = !IS_PHONE && matchMedia("(any-pointer: fine)").matches;
 const S = {                        // persisted settings
   quality: store.get("quality", "auto"),
   fps: store.get("fps", 20),
@@ -547,6 +550,11 @@ function deskFlushMove() {
   cursor = [x, y]; send({ t: "move", x, y });
 }
 stage.addEventListener("pointerdown", (e) => {
+  // on a computer, the first time a mouse is used on the picture: switch to desktop mode, once
+  if (e.pointerType === "mouse" && !IS_PHONE && S.mode !== "desktop" && !store.get("deskOffered", false)) {
+    store.set("deskOffered", true); save("mode", "desktop"); updateModeBtn(); draw(); armIdle();
+    toast("Desktop mode: your mouse and keyboard now control the PC directly. The mode button switches back.", 5000);
+  }
   if (!isDesk(e) || !view) return;
   e.stopImmediatePropagation(); e.preventDefault();
   stage.setPointerCapture(e.pointerId);
@@ -1028,8 +1036,8 @@ document.querySelectorAll("#toolbar button").forEach((b) => b.addEventListener("
   haptic(5);
   const act = b.dataset.act;
   if (act === "mode") {
-    const order = HAS_MOUSE || S.mode === "desktop" ? ["desktop", "touch", "trackpad"] : ["trackpad", "touch"];
-    save("mode", order[(order.indexOf(S.mode) + 1) % order.length]); updateModeBtn(); draw();
+    const order = !IS_PHONE ? ["desktop", "touch", "trackpad"] : ["trackpad", "touch"];
+    save("mode", order[(order.indexOf(S.mode) + 1) % order.length]); updateModeBtn(); draw(); armIdle();
     toast({ trackpad: "Trackpad: drag to move the pointer, tap to click",
       touch: "Touch: tap to click · swipe to scroll · hold, then drag to select · hold to right-click",
       desktop: "Desktop: your mouse and keyboard control the PC directly" }[S.mode], 3000);
@@ -1552,7 +1560,11 @@ $("setVideo").onchange = (e) => {
 // On-screen player controls: skip, play/pause, volume, full screen, captions for whatever is playing
 let pbStep = store.get("pbStep", 10);
 function paintPlayerBar() {
-  $("playerBar").classList.toggle("hidden", !store.get("playerBar", true));
+  const on = store.get("playerBar", true), mini = store.get("pbMini", false);
+  $("playerBar").classList.toggle("hidden", !on);
+  $("playerBar").classList.toggle("mini", on && mini);
+  $("pbPill").classList.toggle("hidden", !on || !mini);
+  placeEl($("playerBar"), store.get("pbPos", null)); placeEl($("pbPill"), store.get("pbPillPos", null));
   document.querySelectorAll("[data-step]").forEach((b) => b.classList.toggle("on", +b.dataset.step === pbStep));
   $("setPlayerBar").checked = !$("playerBar").classList.contains("hidden");
   $("setPlayerKind").value = store.get("playerKind", "5");
@@ -1593,6 +1605,7 @@ document.querySelectorAll("[data-pb]").forEach((b) => b.onclick = () => {
   else if (a === "quality") openQuality();
   else if (a === "full") send({ t: "key", k: "f", mods: [] });
   else if (a === "cc") send({ t: "key", k: "c", mods: [] });
+  else if (a === "min") setMini(true);
   else if (a === "hide") { store.set("playerBar", false); paintPlayerBar(); toast("Player controls hidden · turn them back on in Media", 3000); }
 });
 // Go to a time: type digits like a microwave (6 3 3 3 0 -> 6:33:30), or drag the slider.
@@ -1773,6 +1786,56 @@ document.querySelectorAll("[data-vq]").forEach((b) => b.onclick = () => {
   haptic(6); paintQuality(); toast(`Picture quality: ${b.textContent}`);
 });
 paintQuality();
+
+// Shrink to a small button, drag anywhere (remembered), and on a computer shrink by itself when unused
+function setMini(m) { store.set("pbMini", m); paintPlayerBar(); clearTimeout(pbIdle); if (!m) armIdle(); }
+function placeEl(el, pos) {   // pos: fractions of the screen area, so it survives resizing
+  if (!pos) { el.classList.remove("placed"); el.style.left = el.style.top = ""; if (el.id === "pbPill") el.style.right = ""; return; }
+  const box = $("viewer").getBoundingClientRect();
+  if (!box.width || !box.height) { setTimeout(() => placeEl(el, pos), 300); return; }  // not on screen yet
+  const r = el.getBoundingClientRect(), w = r.width || 46, h = r.height || 46;
+  el.classList.add("placed");
+  el.style.left = clamp(pos[0] * box.width, 4, box.width - w - 4) + "px";
+  el.style.top = clamp(pos[1] * box.height, 4, box.height - h - 4) + "px";
+  if (el.id === "pbPill") el.style.right = "auto";
+}
+function draggable(el, handle, key, onTap) {
+  let d = null;
+  handle.addEventListener("pointerdown", (e) => {
+    if (e.target !== handle && handle !== el) return;
+    if (handle === el && e.target.closest("button") && e.target !== el) return;
+    const r = el.getBoundingClientRect();
+    d = { id: e.pointerId, dx: e.clientX - r.left, dy: e.clientY - r.top, x0: e.clientX, y0: e.clientY, moved: false };
+    handle.setPointerCapture(e.pointerId); e.preventDefault(); e.stopPropagation();
+  });
+  handle.addEventListener("pointermove", (e) => {
+    if (!d || e.pointerId !== d.id) return;
+    if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 6) return;
+    d.moved = true;
+    const box = $("viewer").getBoundingClientRect();
+    placeEl(el, [(e.clientX - d.dx - box.left) / box.width, (e.clientY - d.dy - box.top) / box.height]);
+  });
+  handle.addEventListener("pointerup", (e) => {
+    if (!d || e.pointerId !== d.id) return;
+    if (d.moved) {
+      const box = $("viewer").getBoundingClientRect(), r = el.getBoundingClientRect();
+      store.set(key, [(r.left - box.left) / box.width, (r.top - box.top) / box.height]);
+    } else if (onTap) onTap();
+    d = null;
+  });
+}
+draggable($("playerBar"), $("playerBar"), "pbPos");
+draggable($("pbPill"), $("pbPill"), "pbPillPos", () => setMini(false));
+let pbIdle = 0;
+function armIdle() {   // desktop mode: tuck the bar away after 6 s without the mouse on it
+  clearTimeout(pbIdle);
+  if (S.mode !== "desktop" || store.get("pbMini", false)) return;
+  pbIdle = setTimeout(() => { if (!$("playerBar").matches(":hover") && !document.querySelector(".sheet:not(.hidden)")) setMini(true); else armIdle(); }, 6000);
+}
+$("playerBar").addEventListener("pointerleave", armIdle);
+$("playerBar").addEventListener("pointerenter", () => clearTimeout(pbIdle));
+addEventListener("resize", () => paintPlayerBar());
+armIdle();
 
 $("setPlayerBar").onchange = (e) => { store.set("playerBar", e.target.checked); paintPlayerBar(); };
 $("setPlayerKind").onchange = (e) => { store.set("playerKind", e.target.value); };
