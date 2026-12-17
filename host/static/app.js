@@ -9,12 +9,14 @@ const store = {
   del(k) { localStorage.removeItem("pd." + k); },
 };
 
+const HAS_MOUSE = matchMedia("(pointer: fine)").matches && !matchMedia("(pointer: coarse)").matches;
 const S = {                        // persisted settings
   quality: store.get("quality", "auto"),
   fps: store.get("fps", 20),
   speed: store.get("speed", 1.0),
   natural: store.get("natural", true),
-  mode: store.get("mode", "trackpad"),
+  // a computer with a mouse starts in desktop mode; phones and tablets in trackpad mode
+  mode: store.get("mode", HAS_MOUSE ? "desktop" : "trackpad"),
   monitor: store.get("monitor", 1),
   relay: store.get("relay", ""),
   relayToken: store.get("relayToken", ""),
@@ -527,6 +529,103 @@ const pts = new Map();
 let g = null;   // current gesture
 const TAP_MS = 280, LONG_MS = 450, SLOP = 9;
 
+// ------------------------------------------------------------------ desktop mode
+// Using PocketDesk from another computer: the mouse is the PC's mouse (hover, click, right-click,
+// drag, wheel) and the keyboard types straight through. Registered before the touch gestures, which
+// it takes over for mouse input.
+const desk = { moveRaf: 0, pending: null, buttons: new Set(), keys: new Map(), wheel: { x: 0, y: 0 } };
+const BTN = ["left", "middle", "right"];
+const isDesk = (e) => S.mode === "desktop" && e.pointerType === "mouse";
+function deskPos(e) {
+  const r = stage.getBoundingClientRect();
+  return toNorm(e.clientX - r.left, e.clientY - r.top);
+}
+function deskFlushMove() {
+  desk.moveRaf = 0;
+  if (!desk.pending) return;
+  const [x, y] = desk.pending; desk.pending = null;
+  cursor = [x, y]; send({ t: "move", x, y });
+}
+stage.addEventListener("pointerdown", (e) => {
+  if (!isDesk(e) || !view) return;
+  e.stopImmediatePropagation(); e.preventDefault();
+  stage.setPointerCapture(e.pointerId);
+  const b = BTN[e.button]; if (!b) return;
+  const [x, y] = deskPos(e); desk.pending = null;
+  cursor = [x, y]; send({ t: "move", x, y }); send({ t: "btn", b, a: "down" }); desk.buttons.add(b);
+  $("status").classList.add("faded");
+});
+stage.addEventListener("pointermove", (e) => {
+  if (!isDesk(e) || !view) return;
+  e.stopImmediatePropagation();
+  desk.pending = deskPos(e);                       // at most one move per screen refresh
+  if (!desk.moveRaf) desk.moveRaf = requestAnimationFrame(deskFlushMove);
+});
+function deskUp(e) {
+  if (!isDesk(e) || !view) return;
+  e.stopImmediatePropagation();
+  const b = BTN[e.button];
+  if (e.type === "pointercancel") { for (const x of desk.buttons) send({ t: "btn", b: x, a: "up" }); desk.buttons.clear(); return; }
+  if (!b || !desk.buttons.has(b)) return;
+  if (desk.pending) deskFlushMove();
+  send({ t: "btn", b, a: "up" }); desk.buttons.delete(b);
+}
+stage.addEventListener("pointerup", deskUp);
+stage.addEventListener("pointercancel", deskUp);
+stage.addEventListener("wheel", (e) => {
+  if (S.mode !== "desktop") return;
+  e.stopImmediatePropagation(); e.preventDefault();
+  const unit = e.deltaMode === 1 ? 3 : e.deltaMode === 2 ? 0.1 : 100;   // pixels, lines or pages per notch
+  desk.wheel.x += e.deltaX / unit; desk.wheel.y += -e.deltaY / unit;
+  if (Math.abs(desk.wheel.x) >= 0.05 || Math.abs(desk.wheel.y) >= 0.05) {
+    send({ t: "scroll", dx: +desk.wheel.x.toFixed(3), dy: +desk.wheel.y.toFixed(3), smooth: true });
+    desk.wheel = { x: 0, y: 0 };
+  }
+}, { passive: false });
+
+// keyboard: physical keys by position (e.code), so Shift, Ctrl and Alt combine on the PC itself
+const CODE_KEYS = {
+  Enter: "enter", NumpadEnter: "enter", Backspace: "backspace", Tab: "tab", Escape: "esc", Space: "space",
+  ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down", Delete: "delete", Insert: "insert",
+  Home: "home", End: "end", PageUp: "page_up", PageDown: "page_down", CapsLock: "caps_lock",
+  ShiftLeft: "shift", ShiftRight: "shift_r", ControlLeft: "ctrl", ControlRight: "ctrl_r",
+  AltLeft: "alt", AltRight: "alt_gr", MetaLeft: "cmd", MetaRight: "cmd_r", ContextMenu: "menu",
+  PrintScreen: "print_screen", Pause: "pause", ScrollLock: "scroll_lock", NumLock: "num_lock",
+  Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Backslash: "\\", Semicolon: ";", Quote: "'",
+  Backquote: "`", Comma: ",", Period: ".", Slash: "/", IntlBackslash: "\\",
+  NumpadAdd: "+", NumpadSubtract: "-", NumpadMultiply: "*", NumpadDivide: "/", NumpadDecimal: ".",
+};
+function codeToKey(code) {
+  if (CODE_KEYS[code]) return CODE_KEYS[code];
+  let m = /^Key([A-Z])$/.exec(code); if (m) return m[1].toLowerCase();
+  m = /^(?:Digit|Numpad)([0-9])$/.exec(code); if (m) return m[1];
+  m = /^F([0-9]{1,2})$/.exec(code); if (m) return "f" + m[1];
+  return null;
+}
+const deskTyping = (e) => {
+  if (S.mode !== "desktop" || !view || !ws || ws.readyState !== 1) return false;
+  const t = e.target;
+  if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return false;
+  return !document.querySelector(".sheet:not(.hidden)");
+};
+document.addEventListener("keydown", (e) => {
+  if (!deskTyping(e) || e.isComposing) return;
+  const k = codeToKey(e.code); if (!k) return;
+  e.preventDefault();                               // keep Ctrl+S, F5, Tab… for the PC, not this browser
+  desk.keys.set(e.code, k); send({ t: "key", k, a: "down", mods: [] });
+});
+document.addEventListener("keyup", (e) => {
+  const k = desk.keys.get(e.code); if (!k) return;
+  e.preventDefault(); desk.keys.delete(e.code); send({ t: "key", k, a: "up", mods: [] });
+});
+function deskReleaseAll() {   // the window lost focus mid-press: don't leave keys or buttons held on the PC
+  for (const k of desk.keys.values()) send({ t: "key", k, a: "up", mods: [] });
+  for (const b of desk.buttons) send({ t: "btn", b, a: "up" });
+  desk.keys.clear(); desk.buttons.clear();
+}
+window.addEventListener("blur", deskReleaseAll);
+document.addEventListener("visibilitychange", () => { if (document.hidden) deskReleaseAll(); });
+
 stage.addEventListener("pointerdown", (e) => {
   if (!view) return;
   stage.setPointerCapture(e.pointerId);
@@ -928,7 +1027,13 @@ const tb = (act) => document.querySelector(`#toolbar [data-act="${act}"]`);
 document.querySelectorAll("#toolbar button").forEach((b) => b.addEventListener("click", () => {
   haptic(5);
   const act = b.dataset.act;
-  if (act === "mode") { save("mode", S.mode === "trackpad" ? "touch" : "trackpad"); updateModeBtn(); draw(); toast(S.mode === "trackpad" ? "Trackpad: drag to move the pointer, tap to click" : "Touch: tap to click · swipe to scroll · hold, then drag to select · hold to right-click"); }
+  if (act === "mode") {
+    const order = HAS_MOUSE || S.mode === "desktop" ? ["desktop", "touch", "trackpad"] : ["trackpad", "touch"];
+    save("mode", order[(order.indexOf(S.mode) + 1) % order.length]); updateModeBtn(); draw();
+    toast({ trackpad: "Trackpad: drag to move the pointer, tap to click",
+      touch: "Touch: tap to click · swipe to scroll · hold, then drag to select · hold to right-click",
+      desktop: "Desktop: your mouse and keyboard control the PC directly" }[S.mode], 3000);
+  }
   else if (act === "keyboard") toggleKeyboard();
   else if (act === "keys") {
     if (!$("keysBar").dataset.built) { buildKeys(); $("keysBar").dataset.built = 1; }
@@ -945,9 +1050,11 @@ document.querySelectorAll("#toolbar button").forEach((b) => b.addEventListener("
 }));
 function updateModeBtn() {
   const b = $("modeBtn");
-  b.querySelector("span").textContent = S.mode === "trackpad" ? "Trackpad" : "Touch";
+  b.querySelector("span").textContent = { trackpad: "Trackpad", desktop: "Desktop" }[S.mode] || "Touch";
+  stage.classList.toggle("desk", S.mode === "desktop");
   b.querySelector("svg").innerHTML = S.mode === "trackpad"
     ? '<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 14h18M12 14v4"/>'
+    : S.mode === "desktop" ? '<rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>'
     : '<path d="M9 11V5a2 2 0 0 1 4 0v6M13 10a2 2 0 0 1 4 0v4a7 7 0 0 1-7 7h-.5a6 6 0 0 1-5-2.7L3 15.5a1.8 1.8 0 0 1 3-2l3 3.5"/>';
 }
 

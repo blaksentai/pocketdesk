@@ -246,3 +246,4 @@ body.typing .playerbar { display: none; }
 .speed-grid button.on { background: var(--accent); color: #fff; }
 #vqChips .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .pb-row button { line-height: 24px; } .pb-row button.big { font-size: 19px; }
+#stage.desk { cursor: default; }
