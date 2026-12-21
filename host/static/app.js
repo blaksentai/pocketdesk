@@ -621,8 +621,11 @@ function codeToKey(code) {
   m = /^F([0-9]{1,2})$/.exec(code); if (m) return "f" + m[1];
   return null;
 }
+// In every mode, not just desktop mode: a real keyboard (a laptop's own, or one paired with a
+// phone) types straight onto the PC. On-screen keyboards only type into a focused text field, which
+// is left to the Type keyboard below.
 const deskTyping = (e) => {
-  if (S.mode !== "desktop" || !view || !ws || ws.readyState !== 1) return false;
+  if (!view || !ws || ws.readyState !== 1) return false;
   const t = e.target;
   if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return false;
   return !document.querySelector(".sheet:not(.hidden)");
