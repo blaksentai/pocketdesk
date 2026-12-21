@@ -177,11 +177,13 @@ class _GPU:
     Graphics drivers differ, so a few ways of setting it up are tried in turn; the first that
     works is kept. When none does, FFmpeg's own messages say why."""
 
-    # (name, ddagrab options, scale_d3d11 extra options, format after download)
+    # (name, what follows the capture). Intel's own scaler first: some Intel drivers refuse the
+    # NV12 pictures scale_d3d11 asks for ("Could not create the texture").
     VARIANTS = [
-        ("nv12", ":output_fmt=bgra:allow_fallback=1", ":format=nv12", "nv12"),
-        ("nv12-auto", "", ":format=nv12", "nv12"),
-        ("bgra", ":output_fmt=bgra:allow_fallback=1", "", "bgra"),   # resize on the chip, colours here
+        ("intel", "hwmap=derive_device=qsv,format=qsv,scale_qsv=w={w}:h={h}:format=nv12,hwdownload,format=nv12"),
+        ("intel-vpp", "hwmap=derive_device=qsv,format=qsv,vpp_qsv=w={w}:h={h}:format=nv12,hwdownload,format=nv12"),
+        ("d3d11", "scale_d3d11=width={w}:height={h}:format=nv12,hwdownload,format=nv12"),
+        ("d3d11-bgra", "scale_d3d11=width={w}:height={h}:format=bgra,hwdownload,format=bgra"),  # colours on the processor
     ]
 
     def __init__(self):
@@ -192,11 +194,10 @@ class _GPU:
     @classmethod
     def graph(cls, out_idx, crop, size, variant=0):
         # framerate 120 with dup_frames: a frame is always ready within ~8 ms, changed or not
-        _, dda, scale, fmt = cls.VARIANTS[variant]
-        src = f"ddagrab=output_idx={out_idx}:framerate=120:draw_mouse=0:dup_frames=1{dda}"
+        src = f"ddagrab=output_idx={out_idx}:framerate=120:draw_mouse=0:dup_frames=1:output_fmt=bgra:allow_fallback=1"
         if crop:
             src += ":video_size=%dx%d:offset_x=%d:offset_y=%d" % (crop[2], crop[3], crop[0], crop[1])
-        return f"{src},scale_d3d11=width={size[0]}:height={size[1]}{scale},hwdownload,format={fmt}"
+        return src + "," + cls.VARIANTS[variant][1].format(w=size[0], h=size[1])
 
     def _open(self, out_idx, crop, size, variant):
         """Open one way of capturing and take its first frame; raise with FFmpeg's reasons."""
