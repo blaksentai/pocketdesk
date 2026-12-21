@@ -75,15 +75,31 @@ _broken = set()         # encoders that failed on this computer
 WHY = {}                # encoder -> why it isn't used here (shown in the phone's Streaming line)
 _lock = threading.Lock()
 
-# Encoders found slow are remembered for a week (so a later driver update gets another try)
+# Encoders found slow are remembered for a week (so a later driver update gets another try), and
+# tried again sooner whenever PocketDesk or the video library changes, since that changes how
+# frames reach them (e.g. ready-sized pictures from the graphics chip).
 SLOW_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".slow_encoders.json")
+
+
+def _setup_id():
+    try:
+        import json
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".installed_version"), encoding="utf-8") as f:
+            sha = json.load(f).get("sha", "")[:12]
+    except Exception:
+        sha = ""
+    return f"{getattr(av, '__version__', '?') if AVAILABLE else '-'}|{sha}"
 
 
 def _load_slow():
     try:
         import json
         with open(SLOW_FILE, encoding="utf-8") as f:
-            return {k for k, t in json.load(f).items() if time.time() - t < 7 * 86400}
+            data = json.load(f)
+        now = _setup_id()
+        # old entries (just a time) predate this check: give them another try too
+        return {k for k, v in data.items()
+                if isinstance(v, dict) and v.get("setup") == now and time.time() - v.get("t", 0) < 7 * 86400}
     except Exception:
         return set()
 
@@ -96,7 +112,7 @@ def _remember_slow(name):
                 data = json.load(f)
         except Exception:
             data = {}
-        data[name] = time.time()
+        data[name] = {"t": time.time(), "setup": _setup_id()}
         with open(SLOW_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f)
     except OSError:
