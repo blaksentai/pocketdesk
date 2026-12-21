@@ -92,7 +92,12 @@ function syncViewport() {
   document.documentElement.style.setProperty("--vh", h + "px");
   document.documentElement.style.setProperty("--vt", (vv ? Math.max(0, vv.offsetTop) : 0) + "px");
   const shrank = lastVh && h < lastVh * 0.85;   // the keyboard opened
+  const grew = lastVh && h > lastVh * 1.15;     // ...or closed
   lastVh = h;
+  if (shrank && kbOpen) kbShown = true;
+  // the keyboard was put away (back button, its own hide key): stop typing too, so Type shows off
+  // and one press brings it back
+  if (grew && kbShown && kbOpen) kb.blur();
   resizeCanvas();
   // keep what you're typing in sight: the spot you last tapped (usually the text box)
   const spot = S.mode === "trackpad" ? cursor : lastTap;
@@ -438,7 +443,7 @@ function applyZoomPreset(p, silent) {
   if (p === "follow" || p === "fill") centerOnCursor(); else constrain();
   $("zoomBtn").querySelector("span").textContent = { fit: "Fit", fill: "Fill", follow: "Zoom" }[p];
   $("zoomBtn").classList.toggle("on", p !== "fit");
-  if (!silent && p !== "fit" && S.mode === "touch" && !store.get("zoomHint", false)) {
+  if (!silent && p !== "fit" && touchy() && !store.get("zoomHint", false)) {
     store.set("zoomHint", true); toast("Zoomed in: swipe to scroll, two fingers to move around", 4000);
   }
   if (!silent) toast({ fit: "Whole screen", fill: "Fill phone · drag with two fingers to pan", follow: "Zoomed · view follows the pointer" }[p]);
@@ -532,6 +537,8 @@ function drawCursor(x, y) {
 const stage = $("stage");
 const pts = new Map();
 let g = null;   // current gesture
+// fingers in desktop mode (a touchscreen laptop) work as in touch mode; the mouse is handled apart
+function touchy() { return S.mode === "touch" || S.mode === "desktop"; }
 const TAP_MS = 280, LONG_MS = 450, SLOP = 9;
 
 // ------------------------------------------------------------------ desktop mode
@@ -644,7 +651,7 @@ stage.addEventListener("pointerdown", (e) => {
   pts.set(e.pointerId, { ...p, sx: p.x, sy: p.y, lx: p.x, ly: p.y });
   $("status").classList.add("faded");
 
-  if (pts.size === 1 && S.mode === "touch") {
+  if (pts.size === 1 && touchy()) {
     // Like a phone: tap = click, swipe = scroll (with momentum), long-press then drag = select or
     // move things, long-press and let go = right-click.
     stopFling();
@@ -656,7 +663,7 @@ stage.addEventListener("pointerdown", (e) => {
     g.long = setTimeout(() => {
       if (g && g.kind === "pending") {
         g.kind = "drag"; haptic(25);
-        if (S.mode === "touch") { const [nx, ny] = toNorm(p.x, p.y); setLocalCursor(nx, ny); send({ t: "move", x: nx, y: ny }); }
+        if (touchy()) { const [nx, ny] = toNorm(p.x, p.y); setLocalCursor(nx, ny); send({ t: "move", x: nx, y: ny }); }
         send({ t: "btn", b: "left", a: "down" });
       }
     }, LONG_MS);
@@ -713,7 +720,7 @@ stage.addEventListener("pointermove", (e) => {
     const d = Math.hypot(a.x - b.x, a.y - b.y), m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     if (!g.moved) {
       // touch mode, zoomed in: two fingers move around and zoom together, like a map
-      if (S.mode === "touch" && g.z0 > 1.01 && (Math.abs(d / g.d0 - 1) > 0.05 || Math.hypot(m.x - g.m0.x, m.y - g.m0.y) > 8)) g.moved = "pinch";
+      if (touchy() && g.z0 > 1.01 && (Math.abs(d / g.d0 - 1) > 0.05 || Math.hypot(m.x - g.m0.x, m.y - g.m0.y) > 8)) g.moved = "pinch";
       else if (Math.abs(d / g.d0 - 1) > 0.12) { g.moved = "pinch"; }
       else if (Math.hypot(m.x - g.m0.x, m.y - g.m0.y) > 12) { g.moved = "scroll"; g.lastMid = m; }
     }
@@ -723,7 +730,7 @@ stage.addEventListener("pointermove", (e) => {
       const cx = (g.m0.x - g.ox0) / g.z0, cy = (g.m0.y - g.oy0) / g.z0;
       zoom = nz; ox = m.x - cx * nz; oy = m.y - cy * nz;
       zoomPreset = zoom > 1.01 ? "custom" : "fit";
-      if (zoom > 1.01 && S.mode === "touch" && !store.get("zoomHint", false)) {
+      if (zoom > 1.01 && touchy() && !store.get("zoomHint", false)) {
         store.set("zoomHint", true); toast("Zoomed in: swipe to scroll, two fingers to move around", 4000);
       }
       constrain(); draw();
@@ -780,7 +787,7 @@ function endPointer(e) {
     send({ t: "btn", b: "left", a: "up" });
   } else if (g.kind === "two" && !g.moved && dur < 400) {
     if (g.maxPts >= 3) send({ t: "btn", b: "middle", a: "click" });
-    else if (S.mode === "touch") {
+    else if (touchy()) {
       const [nx, ny] = toNorm(g.m0.x, g.m0.y); setLocalCursor(nx, ny);
       send({ t: "btn", b: "right", a: "click", x: nx, y: ny });
     } else send({ t: "btn", b: "right", a: "click" });
@@ -886,13 +893,17 @@ function typeText(text) {
 }
 function pressKey(k) { send({ t: "key", k, mods: activeMods() }); releaseMods(); }
 
-let kbOpen = false;
+let kbOpen = false, kbShown = false;
+// While typing, tapping the picture (say, the next text box) mustn't take focus from the hidden
+// text field, or the phone's keyboard closes and Type has to be pressed again each time.
+stage.addEventListener("touchstart", (e) => { if (kbOpen) e.preventDefault(); }, { passive: false });
+stage.addEventListener("mousedown", (e) => { if (kbOpen) e.preventDefault(); });
 function toggleKeyboard() {
   if (kbOpen) { kb.blur(); return; }
   kb.style.pointerEvents = "auto"; resetKb(); kb.focus({ preventScroll: true });
 }
 kb.addEventListener("focus", () => { kbOpen = true; document.body.classList.add("typing"); tb("keyboard").classList.add("on"); });
-kb.addEventListener("blur", () => { kbOpen = false; document.body.classList.remove("typing"); kb.style.pointerEvents = "none"; tb("keyboard").classList.remove("on"); });
+kb.addEventListener("blur", () => { kbOpen = false; kbShown = false; document.body.classList.remove("typing"); kb.style.pointerEvents = "none"; tb("keyboard").classList.remove("on"); });
 
 // ---- special keys bar with sticky modifiers (tap = once, double-tap = lock)
 const MODS = [["ctrl", "Ctrl"], ["alt", "Alt"], ["shift", "Shift"], ["cmd", "Win/⌘"]];
