@@ -72,6 +72,7 @@ _cv_trials = {}
 CONV_INFO = ""
 _x264_fast = False      # x264 couldn't keep up at its normal setting here: use its fastest one
 _broken = set()         # encoders that failed on this computer
+WHY = {}                # encoder -> why it isn't used here (shown in the phone's Streaming line)
 _lock = threading.Lock()
 
 # Encoders found slow are remembered for a week (so a later driver update gets another try)
@@ -103,6 +104,8 @@ def _remember_slow(name):
 
 
 _broken |= _load_slow()
+for _n in _broken:
+    WHY[_n] = "was slower than the processor here (tried again after a week)"
 
 
 def _options(name, fps, bitrate):
@@ -193,6 +196,7 @@ class Encoder:
             order = ([_chosen] if _chosen else []) + [c for c in CANDIDATES if c != _chosen and c not in _broken]
         for name in order:
             if name not in av.codecs_available:
+                WHY.setdefault(name, "not in this video library")
                 continue
             try:
                 if name != _chosen and name != "libx264":
@@ -205,6 +209,7 @@ class Encoder:
                 return ctx, name
             except Exception as e:
                 log.info("video encoder %s not usable: %s", name, e)
+                WHY[name] = str(e)[:200] or type(e).__name__
                 with _lock:
                     _broken.add(name)
         raise RuntimeError("no H.264 encoder available")
@@ -332,6 +337,7 @@ class Encoder:
         limit = 0.012 + 0.020 * (self.width * self.height) / (1920 * 1080)  # roughly x264's speed
         if median > limit:
             log.warning("video encoder %s is slow here (%.0f ms per frame): trying the next one", self.name, median * 1000)
+            WHY[self.name] = f"too slow here ({median * 1000:.0f} ms a frame)"
             self.too_slow = True
         self.times = self.times[-20:]
 

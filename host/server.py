@@ -467,7 +467,9 @@ class Session:
                                  "enc_ms": round(v.get("enc_ms", 0)), "scale_ms": round(v.get("scale_ms", 0)), "conv": video.CONVERTER, "conv_info": video.CONV_INFO, "size": v.get("size"),
                                  "kbps": v["bitrate"] // 1000, "fps": self.fps,
                                  "cpu": cpu_percent(), "own_cpu": own_cpu_percent(),
-                                 "gpu_note": capture._gpu["error"] if v.get("capture") != "gpu" else None})
+                                 "gpu_note": capture._gpu["error"] if v.get("capture") != "gpu" else None,
+                                 "enc_note": (video.WHY.get("h264_qsv") if platform.system() == "Windows"
+                                              and (v.get("encoder") or "").startswith("libx264") else None)})
 
     async def stream(self):
         loop = asyncio.get_running_loop()

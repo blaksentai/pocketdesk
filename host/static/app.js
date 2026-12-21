@@ -339,7 +339,7 @@ function showStreamInfo() {
   if (!el) return;
   if (!m || m.codec !== "h264") { el.textContent = streamCodec === "h264" ? "" : "Now: pictures (JPEG)."; return; }
   const size = m.size ? `${m.size[0]}×${m.size[1]}` : "";
-  el.textContent = `Now: H.264 ${size} at up to ${m.fps} fps, encoded by ${ENCODERS[m.encoder] || m.encoder || "…"}, ` +
+  el.textContent = `Now: H.264 ${size} at up to ${m.fps} fps, encoded by ${ENCODERS[m.encoder] || m.encoder || "…"}${m.enc_note ? ` (Intel encoder not used: ${m.enc_note})` : ""}, ` +
     (m.capture === "gpu"
       ? `captured + resized on the graphics chip · capture ${m.cap_ms} ms + encode ${m.enc_ms} ms per frame · `
       : `captured with ${m.capture === "dxgi" ? "DXGI" : "GDI"}${m.gpu_note ? ` (graphics chip not used: ${m.gpu_note})` : ""} · capture ${m.cap_ms} ms + encode ${m.enc_ms} ms${m.scale_ms != null ? ` (resize ${m.scale_ms}${CONVS[m.conv] || ""}${m.conv === "opencv" && m.conv_info ? `, ${m.conv_info}` : ""})` : ""} per frame · `) +

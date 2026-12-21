@@ -170,38 +170,80 @@ def _dxgi_grab(mon):
 # ------------------------------------------------------------------ graphics-chip capture
 class _GPU:
     """Windows: the whole capture on the graphics chip. FFmpeg's ddagrab takes the screen with
-    Desktop Duplication straight into graphics memory, scale_d3d11 shrinks it there and converts
-    it to the encoder's colour format (NV12), and only that small picture comes back: no
-    full-size copy into main memory and no resizing on the processor."""
+    Desktop Duplication straight into graphics memory, scale_d3d11 shrinks it there (and converts
+    it to the encoder's colour format), and only that small picture comes back: no full-size copy
+    into main memory and no resizing on the processor.
+
+    Graphics drivers differ, so a few ways of setting it up are tried in turn; the first that
+    works is kept. When none does, FFmpeg's own messages say why."""
+
+    # (name, ddagrab options, scale_d3d11 extra options, format after download)
+    VARIANTS = [
+        ("nv12", ":output_fmt=bgra:allow_fallback=1", ":format=nv12", "nv12"),
+        ("nv12-auto", "", ":format=nv12", "nv12"),
+        ("bgra", ":output_fmt=bgra:allow_fallback=1", "", "bgra"),   # resize on the chip, colours here
+    ]
 
     def __init__(self):
         import av
         self.av = av
         self.c = self.frames = self.key = self.prev = None
 
+    @classmethod
+    def graph(cls, out_idx, crop, size, variant=0):
+        # framerate 120 with dup_frames: a frame is always ready within ~8 ms, changed or not
+        _, dda, scale, fmt = cls.VARIANTS[variant]
+        src = f"ddagrab=output_idx={out_idx}:framerate=120:draw_mouse=0:dup_frames=1{dda}"
+        if crop:
+            src += ":video_size=%dx%d:offset_x=%d:offset_y=%d" % (crop[2], crop[3], crop[0], crop[1])
+        return f"{src},scale_d3d11=width={size[0]}:height={size[1]}{scale},hwdownload,format={fmt}"
+
+    def _open(self, out_idx, crop, size, variant):
+        """Open one way of capturing and take its first frame; raise with FFmpeg's reasons."""
+        import av.logging
+        old = av.logging.get_level()
+        av.logging.set_level(av.logging.VERBOSE)
+        try:
+            with av.logging.Capture() as logs:
+                try:
+                    self.c = self.av.open(self.graph(out_idx, crop, size, variant), format="lavfi")
+                    self.frames = self.c.decode(video=0)
+                    return next(self.frames)
+                except Exception as e:
+                    self.close()
+                    said = [m.strip() for lvl, name, m in logs if lvl <= av.logging.WARNING and m.strip()]
+                    raise RuntimeError("; ".join(dict.fromkeys(said[-3:])) or f"{type(e).__name__}: {e}") from e
+        finally:
+            av.logging.set_level(old)
+
     def grab(self, out_idx, crop, size):
         key = (out_idx, crop, size)
         if key != self.key:
             self.close()
-            self.c = self.av.open(self.graph(out_idx, crop, size), format="lavfi")
-            self.frames = self.c.decode(video=0)
-            self.key = key
-            log.info("capturing on the graphics chip: screen %d%s -> %dx%d", out_idx,
-                     " (part %dx%d)" % crop[2:] if crop else "", *size)
-        frame = next(self.frames)
-        sig = bytes(frame.planes[0]) + bytes(frame.planes[1])  # unchanged screen: same picture
+            tries = [_gpu["variant"]] if _gpu["variant"] is not None else range(len(self.VARIANTS))
+            reasons = []
+            for v in tries:
+                try:
+                    frame = self._open(out_idx, crop, size, v)
+                except Exception as e:
+                    reasons.append(f"{self.VARIANTS[v][0]}: {e}")
+                    continue
+                if _gpu["variant"] != v:
+                    log.info("graphics-chip capture works here (%s)", self.VARIANTS[v][0])
+                _gpu["variant"], self.key = v, key
+                log.info("capturing on the graphics chip: screen %d%s -> %dx%d", out_idx,
+                         " (part %dx%d)" % crop[2:] if crop else "", *size)
+                break
+            else:
+                if _gpu["variant"] is not None:  # the way that worked before failed: try them all next time
+                    _gpu["variant"] = None
+                raise RuntimeError(" | ".join(reasons)[:600])
+        else:
+            frame = next(self.frames)
+        sig = b"".join(bytes(p) for p in frame.planes)  # unchanged screen: same picture
         fresh = sig != self.prev
         self.prev = sig
         return frame, fresh
-
-    @staticmethod
-    def graph(out_idx, crop, size):
-        # framerate 120 with dup_frames: a frame is always ready within ~8 ms, changed or not
-        src = (f"ddagrab=output_idx={out_idx}:framerate=120:draw_mouse=0:dup_frames=1"
-               ":output_fmt=bgra:allow_fallback=1")
-        if crop:
-            src += ":video_size=%dx%d:offset_x=%d:offset_y=%d" % (crop[2], crop[3], crop[0], crop[1])
-        return f"{src},scale_d3d11=width={size[0]}:height={size[1]}:format=nv12,hwdownload,format=nv12"
 
     def close(self):
         if self.c is not None:
@@ -212,7 +254,7 @@ class _GPU:
         self.c = self.frames = self.key = self.prev = None
 
 
-_gpu = {"obj": None, "retry_at": 0.0, "fails": 0, "error": None, "off": False, "outputs": {}}
+_gpu = {"obj": None, "retry_at": 0.0, "fails": 0, "error": None, "off": False, "outputs": {}, "variant": None}
 
 
 def _gpu_close_here():
@@ -293,7 +335,7 @@ def _gpu_capture(mon, region, max_dim, state, t0):
 def _gpu_failed(e):
     global _dxgi_executor
     _gpu["fails"] += 1
-    msg = f"{type(e).__name__}: {e}"
+    msg = str(e) if isinstance(e, RuntimeError) else f"{type(e).__name__}: {e}"
     if isinstance(e, concurrent.futures.TimeoutError):
         # stuck inside the graphics driver: leave that thread behind and don't try again this run
         _gpu["off"], _gpu["obj"], _dxgi["obj"] = True, None, None
