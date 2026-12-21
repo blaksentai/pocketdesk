@@ -54,6 +54,7 @@ import vault
 import windows
 import updater
 import video
+import textfocus
 import winsignin
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -336,6 +337,7 @@ class Session:
         self.sent_seq = -1
         self.last_region_check = 0.0
         self.codec = "jpeg"     # or "h264" when the phone can decode it and PyAV is installed
+        self.tf_task = None  # pending "did that tap land in a text box?" question
         self.inflight = collections.deque()  # send times of frames the phone hasn't confirmed yet
         self.base_rtt = 1.0     # lowest recent round trip: the connection's own delay
         self.base_at = time.monotonic()
@@ -643,7 +645,22 @@ class Session:
             await run_input(self._input, m)
             if "seq" in m:
                 self.last_seq = int(m["seq"])
+        if m.get("tf"):   # a finger tapped: tell the phone whether that landed in a text box
+            if self.tf_task:
+                self.tf_task.cancel()
+            self.tf_task = asyncio.create_task(self.report_text_focus())
         self.last_cursor = None  # make sure cursor updates promptly
+
+    async def report_text_focus(self):
+        # the app needs a moment to move focus there; some take longer, so ask again if not yet
+        on = None
+        for wait in (0.2, 0.45):
+            await asyncio.sleep(wait)
+            on = await textfocus.in_text_box()
+            if on is None or on:
+                break
+        if on is not None and not self.ws.closed:
+            await self.ws.send_json({"t": "textfocus", "on": on})
 
 
     def _input(self, m):

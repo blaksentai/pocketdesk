@@ -18,6 +18,7 @@ const S = {                        // persisted settings
   fps: store.get("fps", 20),
   speed: store.get("speed", 1.0),
   natural: store.get("natural", true),
+  autoKb: store.get("autoKb", true),   // open the keyboard by itself when a tap lands in a text box
   // a computer with a mouse starts in desktop mode; phones and tablets in trackpad mode
   mode: store.get("mode", HAS_MOUSE ? "desktop" : "trackpad"),
   monitor: store.get("monitor", 1),
@@ -393,6 +394,7 @@ async function onMessage(ev) {
   else if (m.t === "stats") { lastStats = m; showStreamInfo(); }
   else if (m.t === "window_closed") { setWindowMode(null); toast("That window was closed"); }
   else if (m.t === "error") toast(m.msg);
+  else if (m.t === "textfocus") onTextFocus(m.on);
 }
 
 setInterval(() => {
@@ -760,8 +762,9 @@ function endPointer(e) {
   if (g.kind === "tpend") {                       // a tap
     const [nx, ny] = toNorm(g.x0, g.y0);
     lastTap = [nx, ny];
-    if (nativeTouch()) { send({ t: "touch", a: "down", x: nx, y: ny }); send({ t: "touch", a: "up", x: nx, y: ny }); }
-    else send({ t: "btn", b: "left", a: "click", x: nx, y: ny });
+    const tf = askTextFocus(e);
+    if (nativeTouch()) { send({ t: "touch", a: "down", x: nx, y: ny }); send({ t: "touch", a: "up", x: nx, y: ny, ...tf }); }
+    else send({ t: "btn", b: "left", a: "click", x: nx, y: ny, ...tf });
     haptic(8); g = null; return;
   }
   if (g.kind === "hold") {                        // long-press and let go: right-click (Copy, Paste…)
@@ -780,8 +783,9 @@ function endPointer(e) {
   if (g.kind === "pan") { g = null; return; }
   if (g.kind === "done") { g = null; return; }
   if (g.kind === "pending" && dur < TAP_MS + 200) {
-    if (S.mode === "trackpad") send({ t: "btn", b: "left", a: "click" });
-    else { const [nx, ny] = toNorm(p0.x, p0.y); setLocalCursor(nx, ny); send({ t: "btn", b: "left", a: "click", x: nx, y: ny }); }
+    const tf = askTextFocus(e);
+    if (S.mode === "trackpad") send({ t: "btn", b: "left", a: "click", ...tf });
+    else { const [nx, ny] = toNorm(p0.x, p0.y); setLocalCursor(nx, ny); send({ t: "btn", b: "left", a: "click", x: nx, y: ny, ...tf }); }
     haptic(8);
   } else if (g.kind === "drag") {
     send({ t: "btn", b: "left", a: "up" });
@@ -893,17 +897,36 @@ function typeText(text) {
 }
 function pressKey(k) { send({ t: "key", k, mods: activeMods() }); releaseMods(); }
 
-let kbOpen = false, kbShown = false;
+let kbOpen = false, kbShown = false, kbAuto = false;   // kbAuto: opened by tapping a text box, not by Type
 // While typing, tapping the picture (say, the next text box) mustn't take focus from the hidden
 // text field, or the phone's keyboard closes and Type has to be pressed again each time.
 stage.addEventListener("touchstart", (e) => { if (kbOpen) e.preventDefault(); }, { passive: false });
 stage.addEventListener("mousedown", (e) => { if (kbOpen) e.preventDefault(); });
+// Where the browser lets the page say when the keyboard shows (Chrome and Edge, on Android and
+// Windows), PocketDesk decides: up when a tap lands in one of the PC's text boxes, down when it
+// doesn't. Otherwise the keyboard follows focus as usual.
+const VK = navigator.virtualKeyboard;
+if (VK) kb.setAttribute("virtualkeyboardpolicy", "manual");
+function vkShow() { try { VK && VK.show(); } catch {} }
+function openKeyboard() {
+  if (!kbOpen) { kb.style.pointerEvents = "auto"; resetKb(); kb.focus({ preventScroll: true }); }
+  vkShow();
+}
 function toggleKeyboard() {
   if (kbOpen) { kb.blur(); return; }
-  kb.style.pointerEvents = "auto"; resetKb(); kb.focus({ preventScroll: true });
+  kbAuto = false; openKeyboard();
+}
+// finger taps (not the mouse: a computer with a mouse has its own keyboard) ask the PC afterwards
+// whether they landed in a text box
+// (only where the page can raise the keyboard by itself: elsewhere it'd focus with no keyboard)
+function askTextFocus(e) { return S.autoKb && VK && e && e.pointerType !== "mouse" ? { tf: 1 } : {}; }
+function onTextFocus(on) {
+  if (!S.autoKb || !VK) return;
+  if (on) { if (!kbOpen) kbAuto = true; openKeyboard(); }
+  else if (kbOpen && kbAuto) kb.blur();     // tapped outside any text box; one opened with Type stays
 }
 kb.addEventListener("focus", () => { kbOpen = true; document.body.classList.add("typing"); tb("keyboard").classList.add("on"); });
-kb.addEventListener("blur", () => { kbOpen = false; kbShown = false; document.body.classList.remove("typing"); kb.style.pointerEvents = "none"; tb("keyboard").classList.remove("on"); });
+kb.addEventListener("blur", () => { kbOpen = false; kbShown = false; kbAuto = false; document.body.classList.remove("typing"); kb.style.pointerEvents = "none"; tb("keyboard").classList.remove("on"); });
 
 // ---- special keys bar with sticky modifiers (tap = once, double-tap = lock)
 const MODS = [["ctrl", "Ctrl"], ["alt", "Alt"], ["shift", "Shift"], ["cmd", "Win/⌘"]];
@@ -1198,6 +1221,7 @@ function openSettings() {
   showStreamInfo();
   $("setSpeed").value = S.speed;
   $("setNatural").checked = S.natural;
+  $("setAutoKb").checked = S.autoKb;
   $("setRelay").value = S.relay;
   $("macHint").textContent = info && info.mac ? `This computer's MAC address: ${info.mac}` : "";
   $("relayLinkStatus").textContent = S.relayToken ? "Relay linked ✓" : "";
@@ -1272,6 +1296,7 @@ $("setEngine").onchange = (e) => {
 };
 $("setSpeed").oninput = (e) => save("speed", +e.target.value);
 $("setNatural").onchange = (e) => save("natural", e.target.checked);
+$("setAutoKb").onchange = (e) => save("autoKb", e.target.checked);
 $("relayLogin").onclick = async () => {
   const url = $("setRelay").value.trim().replace(/\/+$/, "");
   if (!url) { save("relay", ""); save("relayToken", ""); $("relayLinkStatus").textContent = "Relay removed"; return; }

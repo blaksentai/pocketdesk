@@ -13,6 +13,8 @@ numpy
 soundcard; sys_platform != "darwin"
 # volume slider on Windows
 pycaw; sys_platform == "win32"
+# open the phone keyboard when a tap lands in a text box (Windows UI Automation)
+comtypes; sys_platform == "win32"
 # macOS only, enables the "Apps" (one window at a time) view:
 pyobjc-framework-Quartz; sys_platform == "darwin"
 # Windows only, needed for the optional unlock service (winservice.py):
