@@ -241,10 +241,7 @@ class _GPU:
                 raise RuntimeError(" | ".join(reasons)[:600])
         else:
             frame = next(self.frames)
-        sig = b"".join(bytes(p) for p in frame.planes)  # unchanged screen: same picture
-        fresh = sig != self.prev
-        self.prev = sig
-        return frame, fresh
+        return frame, b"".join(bytes(p) for p in frame.planes)  # unchanged screen: same picture
 
     def close(self):
         if self.c is not None:
@@ -264,6 +261,23 @@ def _gpu_close_here():
 
 
 def _gpu_grab_here(out_idx, crop, size):
+    """Windows allows one screen duplication at a time, so several viewers share one: it runs at
+    the biggest size any of them asked for in the last 2 s, and smaller ones are shrunk from it.
+    (Reopening it for each viewer's size in turn would make it fall back to slow GDI capture.)"""
+    now = time.monotonic()
+    wants = _gpu.setdefault("wants", {})
+    wants[(out_idx, crop, size)] = now
+    for k in [k for k, t in wants.items() if now - t > 2.0]:
+        del wants[k]
+    same = [k[2] for k in wants if k[:2] == (out_idx, crop)]
+    target = max(same, key=lambda s: s[0] * s[1])
+    frame, sig = _gpu_grab_one(out_idx, crop, target)
+    if target != size:
+        frame = frame.reformat(width=size[0], height=size[1])
+    return frame, sig
+
+
+def _gpu_grab_one(out_idx, crop, size):
     obj = _dxgi["obj"]
     if obj is not None:  # one screen duplication at a time
         _dxgi["obj"] = None
@@ -324,7 +338,9 @@ def _gpu_capture(mon, region, max_dim, state, t0):
     src_w, src_h = (crop[2], crop[3]) if crop else (mon["width"], mon["height"])
     size = video.fit(src_w, src_h, max_dim)
     out_idx = _dxgi_executor.submit(_gpu_output, mon).result(timeout=5)
-    frame, fresh = _dxgi_executor.submit(_gpu_grab_here, out_idx, crop, size).result(timeout=3)
+    frame, sig = _dxgi_executor.submit(_gpu_grab_here, out_idx, crop, size).result(timeout=3)
+    fresh = sig != state.get("gpu_sig")     # judged per viewer: another one may have seen it first
+    state["gpu_sig"] = sig
     t1 = time.monotonic()
     _gpu["fails"] = 0
     state["capture"] = "gpu"

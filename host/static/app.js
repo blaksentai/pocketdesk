@@ -2125,7 +2125,27 @@ stage.addEventListener("pointerdown", () => {
 }, { capture: true });
 
 // ------------------------------------------------------------------ PWA
-if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+// When the computer answers slowly, the phone opens its saved copy of the app, which can be an old
+// version. Ask the computer which version is current and switch to it.
+(function checkVersion() {
+  const mine = (document.querySelector('script[src*="app.js"]') || {}).src || "";
+  const v = (mine.match(/[?&]v=(\d+)/) || [])[1];
+  setTimeout(async () => {
+    try {
+      const html = await (await fetch("/?fresh=1", { cache: "no-store" })).text();
+      const cur = (html.match(/app\.js\?v=(\d+)/) || [])[1];
+      if (!cur || cur === v) return;
+      if (performance.now() < 60000 && !sessionStorage.getItem("pd.verReload")) {
+        sessionStorage.setItem("pd.verReload", cur);   // once: never loop if something's off
+        try { await (await caches.open("pocketdesk-v6")).put("/", new Response(html, { headers: { "Content-Type": "text/html" } })); } catch {}
+        location.reload();
+      } else toast("A newer PocketDesk is ready: reload the page to get it", 6000);
+    } catch {}
+  }, 1500);
+})();
 
 start().then(handleShared).then(() => setTimeout(updateNudge, 5000));
 })();
