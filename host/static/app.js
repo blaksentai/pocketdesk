@@ -28,6 +28,30 @@ const S = {                        // persisted settings
 };
 const save = (k, v) => { S[k] = v; store.set(k, v); };
 
+// ---- looks: Day, Dark, Night, or by the clock; and a colour scheme
+const mins = (hhmm) => { const [h, m] = String(hhmm || "0:0").split(":").map(Number); return (h || 0) * 60 + (m || 0); };
+function lookNow() {
+  const look = store.get("look", "dark");
+  if (look !== "clock") return look;
+  const d = new Date(), now = d.getHours() * 60 + d.getMinutes();
+  const day = mins(store.get("dayFrom", "07:00")), night = mins(store.get("nightFrom", "19:00"));
+  const isDay = day <= night ? now >= day && now < night : now >= day || now < night;
+  return isDay ? "day" : "night";
+}
+let themeStage = "#000", themeAccent = "#4c8dff";
+function applyTheme() {
+  const root = document.documentElement;
+  root.dataset.look = lookNow(); root.dataset.accent = store.get("accent", "blue");
+  const cs = getComputedStyle(root);
+  themeStage = cs.getPropertyValue("--stage").trim() || "#000";
+  themeAccent = cs.getPropertyValue("--accent-base").trim() || "#4c8dff";
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = cs.getPropertyValue("--bg").trim() || "#0b0d12";
+  try { draw(); } catch {}   // (at startup the screen isn't set up yet)
+}
+applyTheme();
+setInterval(() => { if (store.get("look", "dark") === "clock" && document.documentElement.dataset.look !== lookNow()) applyTheme(); }, 30000);
+
 let token = store.get("token", "") || sessionStorage.getItem("pd.token") || "";
 function setToken(t, stay) {
   token = t;
@@ -503,7 +527,7 @@ function draw() {
   requestAnimationFrame(() => {
     drawQueued = false;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = themeStage; ctx.fillRect(0, 0, canvas.width, canvas.height);
     if (!bitmap || !view) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const s = scale();
@@ -514,7 +538,7 @@ function draw() {
     if (ripple) {
       const k = (performance.now() - ripple.t) / 350;
       ctx.beginPath(); ctx.arc(ripple.x, ripple.y, 14 + 18 * k, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(76,141,255,${0.9 * (1 - k)})`; ctx.lineWidth = 3; ctx.stroke();
+      ctx.globalAlpha = Math.max(0, 0.9 * (1 - k)); ctx.strokeStyle = themeAccent; ctx.lineWidth = 3; ctx.stroke(); ctx.globalAlpha = 1;
     }
     if (loupe) drawLoupe(loupe.x, loupe.y, s);
   });
@@ -1402,6 +1426,18 @@ $("setEngine").onchange = (e) => {
 $("setSpeed").oninput = (e) => save("speed", +e.target.value);
 $("setNatural").onchange = (e) => save("natural", e.target.checked);
 $("setAutoKb").onchange = (e) => save("autoKb", e.target.checked);
+function paintLooks() {
+  const look = store.get("look", "dark");
+  document.querySelectorAll("#lookBtns [data-look]").forEach((b) => b.classList.toggle("on", b.dataset.look === look));
+  document.querySelectorAll("#swatches [data-accent]").forEach((b) => b.classList.toggle("on", b.dataset.accent === store.get("accent", "blue")));
+  $("clockBox").classList.toggle("hidden", look !== "clock");
+  $("dayFrom").value = store.get("dayFrom", "07:00"); $("nightFrom").value = store.get("nightFrom", "19:00");
+  if (look === "clock") $("clockNote").textContent = `Now: ${lookNow() === "day" ? "Day" : "Night"}. Switches by this device's clock.`;
+}
+document.querySelectorAll("#lookBtns [data-look]").forEach((b) => b.onclick = () => { store.set("look", b.dataset.look); applyTheme(); paintLooks(); haptic(6); });
+document.querySelectorAll("#swatches [data-accent]").forEach((b) => b.onclick = () => { store.set("accent", b.dataset.accent); applyTheme(); paintLooks(); haptic(6); });
+for (const id of ["dayFrom", "nightFrom"]) $(id).onchange = (e) => { if (e.target.value) { store.set(id, e.target.value); applyTheme(); paintLooks(); } };
+paintLooks();
 $("setClipSync").onchange = (e) => { save("clipSync", e.target.checked); send({ t: "cfg", clip: e.target.checked }); };
 $("relayLogin").onclick = async () => {
   const url = $("setRelay").value.trim().replace(/\/+$/, "");

@@ -156,6 +156,27 @@
   <label class="field row"><span>Open the keyboard when you tap a text box</span><input id="setAutoKb" type="checkbox"></label>
   <label class="field row"><span>Share copy and paste with the PC</span><input id="setClipSync" type="checkbox"></label>
 
+  <p class="sec">Appearance</p>
+  <div class="looks" id="lookBtns">
+    <button data-look="day">Day</button><button data-look="dark">Dark</button><button data-look="night">Night</button><button data-look="clock">Clock</button>
+  </div>
+  <div id="clockBox" class="hidden">
+    <p class="muted small" id="clockNote">Day during the day, Night after dark, by this device's clock.</p>
+    <div class="clock-times">
+      <label class="field">Day from <input id="dayFrom" type="time" value="07:00"></label>
+      <label class="field">Night from <input id="nightFrom" type="time" value="19:00"></label>
+    </div>
+  </div>
+  <div class="swatches" id="swatches" aria-label="Colour scheme">
+    <button data-accent="blue" style="background:#4c8dff" aria-label="Blue"></button>
+    <button data-accent="purple" style="background:#8b5cf6" aria-label="Purple"></button>
+    <button data-accent="green" style="background:#16a34a" aria-label="Green"></button>
+    <button data-accent="orange" style="background:#ea6c10" aria-label="Orange"></button>
+    <button data-accent="pink" style="background:#e0428f" aria-label="Pink"></button>
+    <button data-accent="teal" style="background:#0d9488" aria-label="Teal"></button>
+    <button data-accent="red" style="background:#e5484d" aria-label="Red"></button>
+  </div>
+
   <details class="group">
     <summary>Connection details</summary>
     <label class="field">Streaming
