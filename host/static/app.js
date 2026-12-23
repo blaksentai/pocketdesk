@@ -1470,6 +1470,7 @@ document.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("clic
   if (w === "files") openFiles();
   else if (w === "media") openMedia();
   else if (w === "clipboard") openSheet("sheet-clipboard");
+  else if (w === "power") openPower();
   else openSettings();
 }));
 const fmtSize = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB"
@@ -1708,6 +1709,8 @@ function paintPlayerBar() {
   $("playerBar").classList.toggle("hidden", !on);
   $("playerBar").classList.toggle("mini", on && mini);
   $("pbPill").classList.toggle("hidden", !on || !mini);
+  $("pbExtra").classList.toggle("hidden", !store.get("pbExtra", false));
+  $("pbExtraBtn").classList.toggle("on", store.get("pbExtra", false));
   placeEl($("playerBar"), store.get("pbPos", null)); placeEl($("pbPill"), store.get("pbPillPos", null));
   document.querySelectorAll("[data-step]").forEach((b) => b.classList.toggle("on", +b.dataset.step === pbStep));
   $("setPlayerBar").checked = !$("playerBar").classList.contains("hidden");
@@ -1750,6 +1753,7 @@ document.querySelectorAll("[data-pb]").forEach((b) => b.onclick = () => {
   else if (a === "full") send({ t: "key", k: "f", mods: [] });
   else if (a === "cc") send({ t: "key", k: "c", mods: [] });
   else if (a === "min") setMini(true);
+  else if (a === "extra") { store.set("pbExtra", !store.get("pbExtra", false)); paintPlayerBar(); }
   else if (a === "hide") { store.set("playerBar", false); paintPlayerBar(); toast("Player controls hidden · turn them back on in Media", 3000); }
 });
 // Go to a time: type digits like a microwave (6 3 3 3 0 -> 6:33:30), or drag the slider.
@@ -1947,7 +1951,7 @@ function draggable(el, handle, key, onTap) {
   let d = null;
   handle.addEventListener("pointerdown", (e) => {
     if (e.target !== handle && handle !== el) return;
-    if (handle === el && e.target.closest("button") && e.target !== el) return;
+    if (handle === el && e.target.closest("button") && e.target.closest("button") !== el) return;   // a button inside it
     const r = el.getBoundingClientRect();
     d = { id: e.pointerId, dx: e.clientX - r.left, dy: e.clientY - r.top, x0: e.clientX, y0: e.clientY, moved: false };
     handle.setPointerCapture(e.pointerId); e.preventDefault(); e.stopPropagation();
@@ -1970,18 +1974,19 @@ function draggable(el, handle, key, onTap) {
 }
 draggable($("playerBar"), $("playerBar"), "pbPos");
 draggable($("pbPill"), $("pbPill"), "pbPillPos", () => setMini(false));
-let pbIdle = 0;
-function armIdle() {   // desktop mode: tuck the bar away after 6 s without the mouse on it
+let pbIdle = 0, pbHover = false;   // a mouse over it (phones keep "hover" stuck after a tap: not counted)
+function armIdle() {   // tuck the bar into its small button after a while unused, to keep the screen clear
   clearTimeout(pbIdle);
-  if (S.mode !== "desktop" || store.get("pbMini", false)) return;
-  pbIdle = setTimeout(() => { if (!$("playerBar").matches(":hover") && !document.querySelector(".sheet:not(.hidden)")) setMini(true); else armIdle(); }, 6000);
+  if (store.get("pbMini", false) || $("playerBar").classList.contains("hidden")) return;
+  pbIdle = setTimeout(() => { if (!pbHover && !document.querySelector(".sheet:not(.hidden)")) setMini(true); else armIdle(); }, S.mode === "desktop" ? 6000 : 8000);
 }
-$("playerBar").addEventListener("pointerleave", armIdle);
-$("playerBar").addEventListener("pointerenter", () => clearTimeout(pbIdle));
+$("playerBar").addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") { pbHover = false; armIdle(); } });
+$("playerBar").addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") { pbHover = true; clearTimeout(pbIdle); } });
+$("playerBar").addEventListener("pointerup", armIdle);    // fingers: count from the last tap on it
 addEventListener("resize", () => paintPlayerBar());
 armIdle();
 
-$("setPlayerBar").onchange = (e) => { store.set("playerBar", e.target.checked); paintPlayerBar(); };
+$("setPlayerBar").onchange = (e) => { store.set("playerBar", e.target.checked); paintPlayerBar(); armIdle(); };
 $("setPlayerKind").onchange = (e) => { store.set("playerKind", e.target.value); };
 paintPlayerBar();
 

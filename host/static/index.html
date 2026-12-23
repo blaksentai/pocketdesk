@@ -49,28 +49,31 @@
     <div id="spinner" class="spinner"></div>
   </div>
 
-  <button id="pbPill" class="pb-pill hidden" aria-label="Show player controls">⏯</button>
+  <button id="pbPill" class="pb-pill hidden" aria-label="Show player controls"><svg viewBox="0 0 24 24"><path d="M5 5v14l8-7zM15 5h1.5v14H15zM19 5h1.5v14H19z"/></svg></button>
   <div id="playerBar" class="playerbar hidden">
-    <div class="pb-grip" title="Drag to move"></div>
+    <div class="pb-top">
+      <div class="pb-grip" title="Drag to move"></div>
+      <button data-pb="min" aria-label="Shrink player controls" class="pb-corner"><svg viewBox="0 0 24 24" class="line"><path d="m6 9 6 6 6-6"/></svg></button>
+    </div>
     <div class="pb-steps" id="pbSteps">
       <button data-step="5">5s</button><button data-step="10">10s</button><button data-step="30">30s</button>
       <button data-step="60">1m</button><button data-step="1800">30m</button><button data-step="3600">1h</button>
     </div>
     <div class="pb-row">
-      <button data-pb="back" aria-label="Rewind">⏪<small>Rewind</small></button>
-      <button data-pb="play" aria-label="Play or pause" class="big">⏯<small>Play/Pause</small></button>
-      <button data-pb="fwd" aria-label="Forward">⏩<small>Forward</small></button>
-      <button data-pb="goto" aria-label="Go to a time">🕘<small>Go to</small></button>
+      <button data-pb="back" aria-label="Rewind"><svg viewBox="0 0 24 24"><path d="M11 18 4 12l7-6zM20 18l-7-6 7-6z"/></svg><small>Rewind</small></button>
+      <button data-pb="play" aria-label="Play or pause" class="big"><svg viewBox="0 0 24 24"><path d="M5 5v14l8-7zM15 5h1.5v14H15zM19 5h1.5v14H19z"/></svg><small>Play/Pause</small></button>
+      <button data-pb="fwd" aria-label="Forward"><svg viewBox="0 0 24 24"><path d="m13 6 7 6-7 6zM4 6l7 6-7 6z"/></svg><small>Forward</small></button>
+      <button data-pb="goto" aria-label="Go to a time"><svg viewBox="0 0 24 24" class="line"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><small>Go to</small></button>
       <button data-pb="speed" aria-label="Playback speed"><b id="pbRate">1×</b><small>Speed</small></button>
       <button data-pb="quality" aria-label="Video quality"><b id="pbQual">Auto</b><small>Quality</small></button>
+      <button data-pb="extra" aria-label="More player controls" id="pbExtraBtn"><svg viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></svg><small>Extras</small></button>
     </div>
-    <div class="pb-row pb-small">
-      <button data-pb="voldown" aria-label="Volume down">🔉</button>
-      <button data-pb="volup" aria-label="Volume up">🔊</button>
-      <button data-pb="full" aria-label="Full screen">⛶</button>
-      <button data-pb="cc" aria-label="Captions">CC</button>
-      <button data-pb="min" aria-label="Shrink player controls" class="dim">⌄</button>
-      <button data-pb="hide" aria-label="Hide player controls" class="dim">✕</button>
+    <div class="pb-row pb-small hidden" id="pbExtra">
+      <button data-pb="voldown" aria-label="Volume down"><svg viewBox="0 0 24 24" class="line"><path d="M11 5 6 9H3v6h3l5 4zM15.5 9.5a3.5 3.5 0 0 1 0 5"/></svg></button>
+      <button data-pb="volup" aria-label="Volume up"><svg viewBox="0 0 24 24" class="line"><path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg></button>
+      <button data-pb="full" aria-label="Full screen"><svg viewBox="0 0 24 24" class="line"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      <button data-pb="cc" aria-label="Captions"><b>CC</b></button>
+      <button data-pb="hide" aria-label="Hide player controls" class="dim"><svg viewBox="0 0 24 24" class="line"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
   </div>
 
@@ -96,7 +99,6 @@
     <button data-act="keys" id="keysBtn"><svg viewBox="0 0 24 24"><path d="M5 7h4v4H5zM15 7h4v4h-4zM5 15h14"/></svg><span>Keys</span></button>
     <button data-act="apps"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Apps</span></button>
     <button data-act="zoom" id="zoomBtn"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6M11 8v6"/></svg><span>Fit</span></button>
-    <button data-act="power" class="danger"><svg viewBox="0 0 24 24"><path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.8 0"/></svg><span>Power</span></button>
     <button data-act="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>More</span></button>
   </nav>
 
@@ -109,11 +111,11 @@
 <div id="sheet-apps" class="sheet hidden">
   <div class="grab"></div>
   <div class="chips">
-    <button class="chip" id="taskView">🗂 Show all windows on the PC</button>
-    <button class="chip" id="showDesktop">🖥 Show desktop</button>
+    <button class="chip" id="taskView">Show all windows</button>
+    <button class="chip" id="showDesktop">Show desktop</button>
   </div>
   <h3>Show one app at a time</h3>
-  <p class="muted small">Pick a window — it's maximized and cropped to fill your phone.</p>
+  <p class="muted small">Pick a window: it's maximized and fills this screen.</p>
   <div id="monitorChips" class="chips"></div>
   <div id="appList" class="list"></div>
 </div>
@@ -136,6 +138,7 @@
 <div id="sheet-settings" class="sheet hidden">
   <div class="grab"></div>
   <h3>Settings</h3>
+  <p class="sec">Picture</p>
   <label class="field">Picture quality
     <select id="setQuality">
       <option value="auto">Auto (adapts to connection)</option>
@@ -147,21 +150,26 @@
   <label class="field">Frame rate
     <select id="setFps"><option>5</option><option>10</option><option>15</option><option selected>20</option><option>30</option><option>60</option></select>
   </label>
-  <label class="field">Streaming
+  <p class="sec">Touch &amp; typing</p>
+  <label class="field">Trackpad speed <input id="setSpeed" type="range" min="0.5" max="4" step="0.1"></label>
+  <label class="field row"><span>Natural scrolling</span><input id="setNatural" type="checkbox"></label>
+  <label class="field row"><span>Open the keyboard when you tap a text box</span><input id="setAutoKb" type="checkbox"></label>
+  <label class="field row"><span>Share copy and paste with the PC</span><input id="setClipSync" type="checkbox"></label>
+
+  <details class="group">
+    <summary>Connection details</summary>
+    <label class="field">Streaming
     <select id="setEngine">
       <option value="video">Smooth video (H.264), best for video and motion</option>
       <option value="pictures">Pictures, for very old phones</option>
     </select>
   </label>
-  <p class="muted small" id="streamInfo"></p>
-  <label class="field">Trackpad speed <input id="setSpeed" type="range" min="0.5" max="4" step="0.1"></label>
-  <label class="field row"><span>Natural scrolling</span><input id="setNatural" type="checkbox"></label>
-  <label class="field row"><span>Open the keyboard when you tap a text box</span><input id="setAutoKb" type="checkbox"></label>
-  <label class="field row"><span>Share copy and paste with the PC</span><input id="setClipSync" type="checkbox"></label>
-  <hr>
-  <h4 id="signinTitle">Computer sign-in</h4>
-  <p class="muted small" id="signinHelp">Save your computer's account password so PocketDesk can type it for you: to unlock the lock screen, at password prompts, and to sign in automatically after you power it on. It's stored encrypted on your computer and is never sent back to your phone.</p>
-  <p class="small" id="signinState"></p>
+    <p class="muted small" id="streamInfo"></p>
+  </details>
+  <details class="group">
+    <summary><span id="signinTitle">Computer sign-in</span></summary>
+    <p class="muted small" id="signinHelp">Lets PocketDesk type your computer's password for you: at the lock screen, at password prompts, and to sign in after power-on. Stored encrypted on the computer, never sent back here.</p>
+    <p class="small" id="signinState"></p>
   <label class="field">Account username <input id="osUser" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. jane or jane@outlook.com"></label>
   <label class="field">Account password <input id="osPass" type="password" autocomplete="new-password" placeholder="Password (or PIN for unlocking only)"></label>
   <label class="field">Your PocketDesk password, to confirm <input id="osConfirm" type="password" autocomplete="off"></label>
@@ -172,38 +180,40 @@
   </div>
   <button id="signinClear" class="link small hidden">Remove saved sign-in</button>
   <p id="signinMsg" class="muted small"></p>
-  <hr>
-  <h4>Wake-on-LAN relay</h4>
-  <p class="muted small">To power on a computer that's off, run the wake relay on an always-on device at home (e.g. a Raspberry Pi). <span id="macHint"></span></p>
-  <label class="field">Relay address <input id="setRelay" type="url" placeholder="https://raspberrypi.tailnet.ts.net"></label>
+  </details>
+  <details class="group">
+    <summary>Power on from anywhere</summary>
+    <p class="muted small">To turn on a computer that's off, run the wake relay on an always-on device at home (e.g. a Raspberry Pi). <span id="macHint"></span></p>
+    <label class="field">Relay address <input id="setRelay" type="url" placeholder="https://raspberrypi.tailnet.ts.net"></label>
   <button id="relayLogin" class="btn">Link relay</button>
   <p id="relayLinkStatus" class="muted small"></p>
-  <hr>
-  <h4>Updates</h4>
-  <p class="small" id="updState">Checking…</p>
-  <label class="field row"><span>🔄 Update automatically<br><small class="muted">Installs new versions by itself when you haven't used PocketDesk for 5 minutes</small></span><input id="setAutoUpdate" type="checkbox" checked></label>
-  <div class="row2">
-    <button id="updCheck" class="btn">Check again</button>
-    <button id="updApply" class="btn primary hidden">Update now</button>
-  </div>
-  <details id="updTokenBox" class="small">
+  </details>
+  <details class="group" id="updGroup">
+    <summary>Updates</summary>
+    <p class="small" id="updState">Checking…</p>
+    <label class="field row"><span>Update automatically<br><small class="muted">When PocketDesk hasn't been used for 5 minutes</small></span><input id="setAutoUpdate" type="checkbox" checked></label>
+    <div class="row2">
+      <button id="updCheck" class="btn">Check again</button>
+      <button id="updApply" class="btn primary hidden">Update now</button>
+    </div>
+    <details id="updTokenBox" class="small">
     <summary class="muted">GitHub access (for a private repository)</summary>
     <p class="muted small">Only needed if your PocketDesk repository is private: your computer then needs permission to download it. On github.com: Settings › Developer settings › Fine-grained tokens › Generate new token. Choose <b>Only select repositories</b> › pocketdesk, and under Repository permissions set <b>Contents</b> to <b>Read-only</b>. Paste it here. It's saved on your computer only.</p>
     <label class="field">GitHub token <input id="updToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></label>
     <div class="row2"><button id="updTokenSave" class="btn">Save token</button><button id="updTokenClear" class="btn hidden">Remove token</button></div>
   </details>
-  <hr>
-  <button id="logoutBtn" class="btn">Sign out of this phone</button>
+  </details>
+  <button id="logoutBtn" class="link small signout">Sign out of this device</button>
 </div>
 
 <div id="sheet-more" class="sheet hidden">
   <div class="grab"></div>
-  <h3>More</h3>
-  <div class="grid">
-    <button class="pbtn" data-open="files"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Files</span><small>send &amp; get files, photos</small></button>
-    <button class="pbtn" data-open="media"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg><span>Media &amp; sound</span><small>volume, play/pause, hear PC</small></button>
-    <button class="pbtn" data-open="clipboard"><svg viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/></svg><span>Clipboard</span><small>copy between phone &amp; PC</small></button>
-    <button class="pbtn" data-open="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg><span>Settings</span><small>quality, sign-in, relay</small></button>
+  <div class="grid3">
+    <button class="pbtn" data-open="files"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Files</span></button>
+    <button class="pbtn" data-open="media"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg><span>Media</span></button>
+    <button class="pbtn" data-open="clipboard"><svg viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/></svg><span>Clipboard</span></button>
+    <button class="pbtn" data-open="power"><svg viewBox="0 0 24 24"><path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.8 0"/></svg><span>Power</span></button>
+    <button class="pbtn" data-open="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg><span>Settings</span></button>
   </div>
 </div>
 
@@ -276,23 +286,23 @@
 
 <div id="sheet-media" class="sheet hidden">
   <div class="grab"></div>
-  <h3>Media &amp; sound</h3>
+  <h3>Media</h3>
   <div class="transport">
     <button class="tbtn" data-media="previous" aria-label="Previous">⏮</button>
     <button class="tbtn big" data-media="play_pause" aria-label="Play or pause">⏯</button>
     <button class="tbtn" data-media="next" aria-label="Next">⏭</button>
   </div>
-  <p class="muted small center-text">Controls whatever is playing on your PC (Spotify, YouTube, Netflix…)</p>
   <div id="volBox" class="volrow">
     <button class="tbtn small" id="muteBtn" aria-label="Mute">🔊</button>
     <input id="volume" type="range" min="0" max="100" step="1">
     <span id="volText" class="muted small">–</span>
   </div>
-  <label class="field row" id="soundRow"><span>🎧 Hear PC sound on this phone</span><input id="setSound" type="checkbox"></label>
+  <label class="field row" id="soundRow"><span>Hear the PC's sound here</span><input id="setSound" type="checkbox"></label>
   <p class="muted small" id="soundNote"></p>
   <p class="small" id="soundState"></p>
-  <label class="field row"><span>🎬 Video mode (smoother picture for watching)</span><input id="setVideo" type="checkbox"></label>
-  <label class="field row"><span>⏯ Player controls on screen</span><input id="setPlayerBar" type="checkbox"></label>
+  <p class="sec">Watching videos</p>
+  <label class="field row"><span>Player controls on screen</span><input id="setPlayerBar" type="checkbox"></label>
+  <label class="field row"><span>Video mode <small class="muted">(smoother, for watching)</small></span><input id="setVideo" type="checkbox"></label>
   <label class="field"><span>The video player I'm watching in</span>
     <select id="setPlayerKind">
       <option value="5">YouTube or most websites (arrow keys skip 5 s)</option>
@@ -300,12 +310,13 @@
       <option value="vlc">VLC</option>
     </select>
   </label>
-  <p class="muted small">Skip, full screen and captions are sent as keyboard shortcuts, so tap the video once first to make sure its window is in front.</p>
+  <p class="muted small">Tap the video once first so its window is in front.</p>
 </div>
 
 <div id="sheet-clipboard" class="sheet hidden">
   <div class="grab"></div>
   <h3>Clipboard</h3>
+  <p class="muted small">Copy and paste already pass between this device and the PC by themselves. This is for sending text by hand.</p>
   <button class="btn" id="clipGet">⬇ Get the PC's clipboard</button>
   <textarea id="clipText" rows="5" placeholder="Text to send to the PC — or tap “Get the PC's clipboard”"></textarea>
   <div class="row2">
@@ -313,7 +324,6 @@
     <button class="btn" id="clipCopyPhone">Copy to phone</button>
   </div>
   <button class="btn primary" id="clipSend">⬆ Put on the PC's clipboard</button>
-  <p class="muted small">Then press Ctrl+V on the PC (Keys → Paste).</p>
 </div>
 
 <div id="toast" class="toast hidden"></div>
