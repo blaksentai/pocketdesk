@@ -339,3 +339,47 @@ details.group > summary + * { margin-top: 0; }
 .clock-times { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .clock-times input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 16px; }
 input[type=checkbox], input[type=range], input[type=radio] { accent-color: var(--accent); }
+
+/* ---------- the colour scheme tints the whole app, in several shades ---------- */
+:root, :root[data-look="dark"] {
+  --bg: color-mix(in srgb, var(--accent-base) 7%, #08090d);
+  --panel: color-mix(in srgb, var(--accent-base) 11%, #10121a);
+  --panel-2: color-mix(in srgb, var(--accent-base) 17%, #171a24);
+  --line: color-mix(in srgb, var(--accent-base) 26%, #252a38);
+  --muted: color-mix(in srgb, var(--accent-base) 22%, #8a93a6);
+  --tint: color-mix(in srgb, var(--accent-base) 32%, transparent);
+}
+:root[data-look="day"] {
+  --bg: color-mix(in srgb, var(--accent-base) 9%, #f7f8fb);
+  --panel: color-mix(in srgb, var(--accent-base) 4%, #ffffff);
+  --panel-2: color-mix(in srgb, var(--accent-base) 13%, #f1f3f7);
+  --line: color-mix(in srgb, var(--accent-base) 24%, #d9dde6);
+  --text: color-mix(in srgb, var(--accent-base) 12%, #141821);
+  --muted: color-mix(in srgb, var(--accent-base) 25%, #5d6677);
+  --stage: color-mix(in srgb, var(--accent-base) 12%, #dde1e9);
+  --tint: color-mix(in srgb, var(--accent-base) 26%, transparent);
+}
+:root[data-look="night"] {
+  --bg: #000;
+  --panel: color-mix(in srgb, var(--accent-base) 6%, #08080b);
+  --panel-2: color-mix(in srgb, var(--accent-base) 10%, #101015);
+  --line: color-mix(in srgb, var(--accent-base) 18%, #1c1d24);
+  --muted: color-mix(in srgb, var(--accent-base) 15%, #6c707b);
+  --tint: color-mix(in srgb, var(--accent-base) 18%, transparent);
+}
+/* depth: gentle gradients from one shade to the next */
+.screen.center { background: radial-gradient(120% 70% at 50% 0%, var(--tint), transparent 70%), var(--bg); }
+.card { background: linear-gradient(165deg, var(--panel-2), var(--panel) 70%); }
+.sheet { background: linear-gradient(180deg, var(--panel-2), var(--panel) 140px); }
+#toolbar { background: linear-gradient(180deg, var(--panel-2), var(--panel)); }
+.pbtn, details.group, .looks button:not(.on), .list button, .btn:not(.primary):not(.danger-fill), .key:not(.on):not(.locked), .gt-keys button, .tbtn:not(.big) {
+  background: linear-gradient(165deg, var(--panel-2), color-mix(in srgb, var(--panel-2) 45%, var(--panel)));
+}
+.btn.primary, .looks button.on, .chip.on, .tbtn.big {
+  background: linear-gradient(165deg, color-mix(in srgb, var(--accent) 80%, #fff), var(--accent) 55%, color-mix(in srgb, var(--accent) 80%, #000));
+}
+.playerbar { background: linear-gradient(180deg, color-mix(in srgb, var(--panel-2) 90%, transparent), color-mix(in srgb, var(--bg) 90%, transparent)); }
+.keys { background: linear-gradient(180deg, color-mix(in srgb, var(--panel-2) 96%, transparent), color-mix(in srgb, var(--panel) 96%, transparent)); }
+.status, .pb-pill, .lockbar { background: color-mix(in srgb, var(--panel) 82%, transparent); }
+#toolbar button.on { color: var(--accent); background: radial-gradient(60% 60% at 50% 40%, var(--tint), transparent); }
+.sec { color: color-mix(in srgb, var(--accent) 55%, var(--muted)); }
