@@ -1677,7 +1677,7 @@ document.querySelectorAll("[data-media]").forEach((b) => b.onclick = async () =>
 });
 function showVolume(d) {
   $("volume").value = d.volume; $("volText").textContent = d.muted ? "muted" : d.volume + "%";
-  $("muteBtn").textContent = d.muted ? "🔇" : "🔊";
+  $("muteBtn").innerHTML = d.muted ? MUTED_ICON : SOUND_ICON;
   $("muteBtn").dataset.muted = d.muted ? "1" : "";
 }
 async function refreshVolume() { try { showVolume(await api("/api/volume")); } catch (e) { $("volText").textContent = "?"; } }
@@ -1690,7 +1690,7 @@ $("volume").oninput = (e) => {
     catch (err) { toast(err.message); }
   }, 120);
 };
-$("muteBtn").onclick = async () => {
+$("muteBtn").onclick = async () => {   // (icons below)
   try { showVolume(await api("/api/volume", { method: "POST", body: JSON.stringify({ muted: !$("muteBtn").dataset.muted }) })); }
   catch (e) { toast(e.message); }
 };
@@ -1702,6 +1702,9 @@ $("setVideo").onchange = (e) => {
   toast(e.target.checked ? `Video mode on: up to ${fps} frames per second` : "Video mode off");
 };
 
+const SOUND_ICON = '<svg viewBox="0 0 24 24" class="line"><path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
+const MUTED_ICON = '<svg viewBox="0 0 24 24" class="line"><path d="M11 5 6 9H3v6h3l5 4zM16 9l6 6M22 9l-6 6"/></svg>';
+$("muteBtn").innerHTML = SOUND_ICON;
 // On-screen player controls: skip, play/pause, volume, full screen, captions for whatever is playing
 let pbStep = store.get("pbStep", 10);
 function paintPlayerBar() {

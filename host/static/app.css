@@ -301,3 +301,9 @@ details.group > summary + * { margin-top: 0; }
 .pb-row button b { font-size: 14px; }
 .pb-pill svg { width: 20px; height: 20px; fill: #fff; vertical-align: middle; }
 .pb-pill svg, .playerbar button svg { pointer-events: none; }
+/* media buttons: drawn icons, centred exactly in their circles */
+.tbtn { display: inline-grid; place-items: center; padding: 0; color: var(--text); }
+.tbtn svg { width: 26px; height: 26px; fill: currentColor; pointer-events: none; }
+.tbtn.big svg { width: 32px; height: 32px; color: #fff; }
+.tbtn.small svg { width: 20px; height: 20px; }
+.tbtn svg.line { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
