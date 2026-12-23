@@ -2,7 +2,12 @@
 tap one, and put it away when you tap somewhere else, like typing on a phone.
 
 Windows only. Asks UI Automation (what Windows' own touch keyboard uses) for the focused control;
-without it, falls back to whether the focused window shows a text caret. Runs on its own thread:
+without it, falls back to whether the focused window shows a text caret.
+
+Never for web browsers and apps built on them (Chrome, Edge, Firefox, Discord, VS Code...): a UI
+Automation question makes them switch on their screen-reader support, which slows them down until
+they're restarted. For those, the pointer's shape decides: they show the text cursor (I-beam)
+over a text box. Runs on its own thread:
 an app that has stopped responding can stall these questions, and input must never wait on them.
 """
 import concurrent.futures
@@ -85,6 +90,41 @@ def _by_caret():
     return bool(gi.hwndCaret)
 
 
+BROWSER_CLASSES = ("Chrome_WidgetWin_", "MozillaWindowClass")
+IDC_IBEAM = 32513
+
+
+def _browser_in_front():
+    import ctypes
+    from ctypes import wintypes
+    u32 = ctypes.windll.user32
+    u32.GetForegroundWindow.restype = wintypes.HWND
+    u32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    fg = u32.GetForegroundWindow()
+    if not fg:
+        return False
+    buf = ctypes.create_unicode_buffer(128)
+    u32.GetClassNameW(fg, buf, 128)
+    return buf.value.startswith(BROWSER_CLASSES)
+
+
+def _by_cursor():
+    """Is the pointer the text cursor (I-beam)? Browsers load the system's shared one."""
+    import ctypes
+    from ctypes import wintypes
+
+    class CURSORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+                    ("hCursor", wintypes.HANDLE), ("ptScreenPos", wintypes.POINT)]
+    u32 = ctypes.windll.user32
+    u32.LoadCursorW.restype = wintypes.HANDLE
+    u32.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+    ci = CURSORINFO(cbSize=ctypes.sizeof(CURSORINFO))
+    if not u32.GetCursorInfo(ctypes.byref(ci)) or not ci.hCursor:
+        return False
+    return ci.hCursor == u32.LoadCursorW(None, ctypes.c_void_p(IDC_IBEAM))
+
+
 def _check():
     try:
         import winsignin
@@ -92,6 +132,11 @@ def _check():
     except Exception:
         pass
     r = None
+    try:
+        if _browser_in_front():
+            return bool(_by_cursor())
+    except Exception as e:
+        log.debug("pointer shape question failed: %s", e)
     try:
         r = _by_uia()
     except Exception as e:

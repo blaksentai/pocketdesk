@@ -358,6 +358,7 @@ class Session:
         self.input_at = 0.0       # when the phone last sent a touch, click or key
         self.user_locked, self.lock_check = False, 0.0
         self.still_sent = False     # sharp still already sent for the current (unchanged) screen
+        self.changed_at = 0.0       # when the screen last changed
         self.q_late = self.q_n = 0  # frames the phone saw delayed on the network / reported on
         self.late_n = self.ack_n = 0
         self.q_late = self.q_n = 0
@@ -440,6 +441,18 @@ class Session:
     def hw_encoder(self):
         enc = self.vstate.get("encoder") or ""
         return bool(enc) and not enc.startswith(("libx264", "libopenh264"))
+
+    def still_dim(self):
+        """Size of the sharp picture sent once the screen settles, or 0 for none. Only when the screen
+        has been still for a moment and nobody is touching it, and only as big as arrives in about
+        0.6 s: a picture that takes longer holds up the live frames queued behind it."""
+        br = self.vstate.get("bitrate", 0)
+        if br < 1_000_000:
+            return 0
+        px = br / 8 * 0.6 / 0.2             # a sharp JPEG of a screen: about 0.2 bytes a pixel
+        fit = int((px * 1.6) ** 0.5)        # longest side of a 16:10 picture of that many pixels
+        d = min(max(self.dim, self.video_dim(), 640), fit)
+        return d if d > self.video_dim() * 1.15 else 0     # not worth it if barely sharper
 
     def full_res_on(self):
         return bool(self.hw_encoder() and self.view and time.monotonic() >= self.full_off_until
@@ -576,13 +589,16 @@ class Session:
                         raise RuntimeError("capture froze")
                     digest = True
                     frame = (packets, size) if packets else None
+                    now = time.monotonic()
                     if packets:
                         self.still_sent = False
                         self.fr_frames += 1
-                    elif not self.still_sent and self.vstate["bitrate"] >= 1_000_000 and not self.ws.closed:
+                        self.changed_at = now
+                    elif (not self.still_sent and not self.ws.closed and self.still_dim()
+                          and now - self.changed_at > 0.7 and now - getattr(self, "input_at", 0) > 0.7):
                         # the screen stopped changing: send one sharp full-resolution picture
                         self.still_sent = True
-                        st = await capture.still(loop, self.vstate, max(self.dim, self.video_dim(), 640))
+                        st = await capture.still(loop, self.vstate, self.still_dim())
                         if st:
                             data, (w, h), sview = st
                             cur = control.cursor_pos()
