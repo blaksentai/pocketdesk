@@ -238,12 +238,21 @@ function connect() {
   ws.onmessage = onMessage;
   ws.onclose = (e) => {
     wsOpen = false;
-    if (e.code === 4001) { logout(); return; }
+    // signed out only when the computer says the sign-in is no longer valid; not when this phone
+    // was paused in the background and didn't finish connecting in time (an older computer used
+    // the same code for that, with "auth required")
+    if (e.code === 4001 && e.reason !== "auth required") { logout(); return; }
     setStatus("Reconnecting…", "bad");
-    reconnectTimer = setTimeout(async () => {
-      try { info = await api("/api/info", { timeout: 8000 }); connect(); } catch { goOffline(); }
-    }, 1500);
+    reconnectTimer = setTimeout(reconnectWhenVisible, 1500);
   };
+}
+async function reconnectWhenVisible() {
+  if (document.hidden) {   // in the background: connect when you come back, not while paused
+    document.addEventListener("visibilitychange", reconnectWhenVisible, { once: true });
+    return;
+  }
+  if (wsOpen || (ws && ws.readyState === 0) || !$("login").classList.contains("hidden")) return;
+  try { info = await api("/api/info", { timeout: 8000 }); connect(); } catch { goOffline(); }
 }
 const INPUT_TYPES = new Set(["touch", "btn", "move", "rel", "scroll", "scroll.smooth", "key", "text"]);
 let interactUntil = 0;   // while you're touching or typing, show frames at once instead of smoothing

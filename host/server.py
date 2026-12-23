@@ -805,7 +805,7 @@ async def ws_handler(request):
     try:
         first = await asyncio.wait_for(ws.receive_json(), timeout=10)
     except Exception:
-        await ws.close(code=4001, message=b"auth required")
+        await ws.close(code=4000, message=b"auth timeout")   # not a wrong password: the viewer retries
         return ws
     if first.get("t") != "auth" or not auth.check_token(CFG["secret"], first.get("token", "")):
         await ws.close(code=4001, message=b"unauthorized")
