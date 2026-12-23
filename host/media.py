@@ -105,8 +105,105 @@ def volume_supported():
 
 
 # ------------------------------------------------------------------ clipboard
+# On Windows the clipboard is read and written directly (PowerShell, the fallback, takes up to a
+# second to start), so copy and paste can follow along live.
+CLIP_MAX = 512 * 1024   # characters: bigger copies stay on their own computer
+
+
+def _win_clip_api():
+    import ctypes
+    from ctypes import wintypes
+    u32, k32 = ctypes.windll.user32, ctypes.windll.kernel32
+    u32.OpenClipboard.argtypes = [wintypes.HWND]
+    u32.GetClipboardData.restype = wintypes.HANDLE
+    u32.GetClipboardData.argtypes = [wintypes.UINT]
+    u32.SetClipboardData.restype = wintypes.HANDLE
+    u32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    u32.CreateWindowExW.restype = wintypes.HWND
+    u32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                                    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                    wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+    u32.DestroyWindow.argtypes = [wintypes.HWND]
+    k32.GlobalAlloc.restype = wintypes.HGLOBAL
+    k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    k32.GlobalLock.restype = ctypes.c_void_p
+    k32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    k32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    return ctypes, u32, k32
+
+
+def _win_open(u32, hwnd=None):
+    for _ in range(10):              # another app may have it open for a moment
+        if u32.OpenClipboard(hwnd):
+            return
+        time.sleep(0.02)
+    raise OSError("the clipboard is busy")
+
+
+def clipboard_seq():
+    """A number that changes whenever anything is copied (Windows), else None."""
+    if SYSTEM != "Windows":
+        return None
+    import ctypes
+    return ctypes.windll.user32.GetClipboardSequenceNumber()
+
+
+def _win_get_clipboard():
+    ctypes, u32, k32 = _win_clip_api()
+    _win_open(u32)
+    try:
+        h = u32.GetClipboardData(13)    # CF_UNICODETEXT
+        if not h:
+            return ""
+        p = k32.GlobalLock(h)
+        if not p:
+            return ""
+        try:
+            return ctypes.wstring_at(p).replace("\r\n", "\n")
+        finally:
+            k32.GlobalUnlock(h)
+    finally:
+        u32.CloseClipboard()
+
+
+def _win_set_clipboard(text):
+    ctypes, u32, k32 = _win_clip_api()
+    data = text.replace("\r\n", "\n").replace("\n", "\r\n")
+    buf = ctypes.create_unicode_buffer(data)
+    # the clipboard needs an owner window (with none, Windows may refuse the text): a hidden one
+    hwnd = u32.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, _hwnd_message(), None, None, None)
+    try:
+        _win_open(u32, hwnd)
+        try:
+            u32.EmptyClipboard()
+            h = k32.GlobalAlloc(0x0002, ctypes.sizeof(buf))     # GMEM_MOVEABLE
+            if not h:
+                raise OSError("out of memory")
+            p = k32.GlobalLock(h)
+            ctypes.memmove(p, buf, ctypes.sizeof(buf))
+            k32.GlobalUnlock(h)
+            if not u32.SetClipboardData(13, h):
+                k32.GlobalFree(h)
+                raise OSError("Windows refused the text")
+        finally:
+            u32.CloseClipboard()
+    finally:
+        if hwnd:
+            u32.DestroyWindow(hwnd)
+
+
+def _hwnd_message():
+    from ctypes import wintypes
+    return wintypes.HWND(-3)
+
+
 def get_clipboard():
     if SYSTEM == "Windows":
+        try:
+            return _win_get_clipboard()
+        except Exception:
+            pass
         return _run(["powershell", "-NoProfile", "-Command",
                      "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw"]).decode("utf-8").rstrip("\r\n")
     if SYSTEM == "Darwin":
@@ -120,6 +217,10 @@ def get_clipboard():
 def set_clipboard(text):
     data = text.encode("utf-8")
     if SYSTEM == "Windows":
+        try:
+            return _win_set_clipboard(text)
+        except Exception:
+            pass
         _run(["powershell", "-NoProfile", "-Command",
               "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"], data)
         return

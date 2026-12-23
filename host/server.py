@@ -338,6 +338,8 @@ class Session:
         self.last_region_check = 0.0
         self.codec = "jpeg"     # or "h264" when the phone can decode it and PyAV is installed
         self.tf_task = None  # pending "did that tap land in a text box?" question
+        self.clip_on = False    # share copy and paste with this viewer
+        self.clip_from_viewer = None
         self.inflight = collections.deque()  # send times of frames the phone hasn't confirmed yet
         self.base_rtt = 1.0     # lowest recent round trip: the connection's own delay
         self.base_at = time.monotonic()
@@ -431,11 +433,20 @@ class Session:
         self.waited = 0.0
         self.late_n = self.ack_n = 0
 
+    def hw_encoder(self):
+        enc = self.vstate.get("encoder") or ""
+        return bool(enc) and not enc.startswith(("libx264", "libopenh264"))
+
     def video_dim(self):
         # at low bitrates a smaller picture stays sharper than a big blurry one
         br = self.vstate["bitrate"]
         cap = 2560 if br >= 4_000_000 else 1920 if br >= 2_000_000 else 1600 if br >= 1_200_000 else 1280 if br >= 700_000 else 960
-        return min(self.dim, cap, self.cpu_dim)
+        want = self.dim
+        if self.hw_encoder() and self.view:
+            # the graphics chip encodes: send the screen at its own resolution, not just the size of
+            # the viewer's window, so the browser shrinks it smoothly and zooming in is sharp at once
+            want = max(want, self.view["width"], self.view["height"])
+        return min(want, cap, self.cpu_dim)
 
     def adapt_load(self, encoded):
         """If capturing + encoding takes longer than a frame lasts, the computer can't keep up:
@@ -467,6 +478,7 @@ class Session:
         await self.ws.send_json({"t": "stats", "codec": self.codec, "encoder": v.get("encoder"),
                                  "capture": v.get("capture"), "cap_ms": round(v.get("cap_ms", 0)),
                                  "enc_ms": round(v.get("enc_ms", 0)), "scale_ms": round(v.get("scale_ms", 0)), "conv": video.CONVERTER, "conv_info": video.CONV_INFO, "size": v.get("size"),
+                                 "screen": [self.view["width"], self.view["height"]] if self.view else None,
                                  "kbps": v["bitrate"] // 1000, "fps": self.fps,
                                  "cpu": cpu_percent(), "own_cpu": own_cpu_percent(),
                                  "gpu_note": capture._gpu["error"] if v.get("capture") != "gpu" else None,
@@ -535,7 +547,7 @@ class Session:
                     elif not self.still_sent and self.vstate["bitrate"] >= 1_000_000 and not self.ws.closed:
                         # the screen stopped changing: send one sharp full-resolution picture
                         self.still_sent = True
-                        st = await capture.still(loop, self.vstate, max(self.dim, 640))
+                        st = await capture.still(loop, self.vstate, max(self.dim, self.video_dim(), 640))
                         if st:
                             data, (w, h), sview = st
                             cur = control.cursor_pos()
@@ -623,6 +635,9 @@ class Session:
                 self.fps = max(1, min(60 if self.codec == "h264" else 30, int(m["fps"])))
             if "video" in m:
                 self.video_mode = bool(m["video"])
+            if "clip" in m:
+                self.clip_on = bool(m["clip"]) and media.clipboard_supported()
+                return
             self.last_hash = None
             self.vstate["force_key"] = True
         elif t == "window":
@@ -636,6 +651,14 @@ class Session:
                 self.window_id = self.region = None
             self.last_region_check = time.monotonic()
             self.last_hash = None
+        elif t == "clip":       # the viewer is about to paste: put its clipboard on this PC first
+            if self.clip_on:
+                text = str(m.get("text", ""))[:media.CLIP_MAX]
+                self.clip_from_viewer = text
+                try:
+                    await asyncio.to_thread(media.set_clipboard, text)
+                except Exception as e:
+                    log.info("couldn't put the viewer's clipboard on this PC: %s", e)
         elif self.view is None:
             return
         elif t == "touch":
@@ -650,6 +673,41 @@ class Session:
                 self.tf_task.cancel()
             self.tf_task = asyncio.create_task(self.report_text_focus())
         self.last_cursor = None  # make sure cursor updates promptly
+
+    async def watch_clipboard(self):
+        """Send what's copied on this PC to the viewer, so pasting there just works."""
+        win = platform.system() == "Windows"
+        seq = last = None
+        try:
+            if win:
+                seq = media.clipboard_seq()
+            elif media.clipboard_supported():
+                last = await asyncio.to_thread(media.get_clipboard)
+            else:
+                return
+        except Exception:
+            return
+        while not self.ws.closed:
+            await asyncio.sleep(0.35 if win else 1.5)
+            if not self.clip_on:
+                continue
+            try:
+                if win:
+                    n = media.clipboard_seq()       # cheap: just a counter
+                    if n == seq:
+                        continue
+                    seq = n
+                text = await asyncio.to_thread(media.get_clipboard)
+            except Exception:
+                continue
+            if text == last:
+                continue
+            last = text
+            if not text or len(text) > media.CLIP_MAX or text == self.clip_from_viewer:
+                continue    # nothing to send, too big, or just came from the viewer
+            self.clip_from_viewer = None
+            if not self.ws.closed:
+                await self.ws.send_json({"t": "clip", "text": text})
 
     async def report_text_focus(self):
         # the app needs a moment to move focus there; some take longer, so ask again if not yet
@@ -712,10 +770,11 @@ async def ws_handler(request):
         s.codec = "h264"
     await ws.send_json({"t": "codec", "codec": s.codec})
     log.info("streaming %s", "H.264 video" if s.codec == "h264" else "pictures")
-    for k in ("monitor", "dim", "quality", "fps", "video"):
+    for k in ("monitor", "dim", "quality", "fps", "video", "clip"):
         if k in first:
             await s.handle({"t": "cfg", k: first[k]})
     task = asyncio.create_task(s.stream())
+    clip_task = asyncio.create_task(s.watch_clipboard())
 
     async def keep_touch_alive():
         while not ws.closed:
@@ -738,6 +797,7 @@ async def ws_handler(request):
     finally:
         stay_awake(-1)  # first: the awaits below can be cut short when the connection drops
         task.cancel()
+        clip_task.cancel()
         keepalive.cancel()
         try:  # never leave a finger "stuck" on the screen
             await run_input(control.touch, "cancel", 0, 0)

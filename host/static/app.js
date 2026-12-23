@@ -18,7 +18,8 @@ const S = {                        // persisted settings
   fps: store.get("fps", 20),
   speed: store.get("speed", 1.0),
   natural: store.get("natural", true),
-  autoKb: store.get("autoKb", true),   // open the keyboard by itself when a tap lands in a text box
+  autoKb: store.get("autoKb", true),
+  clipSync: store.get("clipSync", true), // copy on one, paste on the other   // open the keyboard by itself when a tap lands in a text box
   // a computer with a mouse starts in desktop mode; phones and tablets in trackpad mode
   mode: store.get("mode", HAS_MOUSE ? "desktop" : "trackpad"),
   monitor: store.get("monitor", 1),
@@ -207,7 +208,7 @@ function connect() {
     resetDecoder();
     const video = store.get("videoMode", false);
     ws.send(JSON.stringify({ t: "auth", token, monitor: S.monitor, quality: S.quality, video,
-      fps: video ? (canVideo ? 60 : 30) : S.fps, dim: lastDimSent, codecs: canVideo ? ["h264"] : [] }));
+      fps: video ? (canVideo ? 60 : 30) : S.fps, dim: lastDimSent, codecs: canVideo ? ["h264"] : [], clip: S.clipSync }));
     setStatus(info.hostname, "ok");
   };
   ws.onmessage = onMessage;
@@ -339,7 +340,8 @@ function showStreamInfo() {
   const el = $("streamInfo"), m = lastStats;
   if (!el) return;
   if (!m || m.codec !== "h264") { el.textContent = streamCodec === "h264" ? "" : "Now: pictures (JPEG)."; return; }
-  const size = m.size ? `${m.size[0]}×${m.size[1]}` : "";
+  let size = m.size ? `${m.size[0]}×${m.size[1]}` : "";
+  if (m.size && m.screen) size += Math.max(...m.size) >= Math.max(...m.screen) - 2 ? " (the screen's full resolution)" : ` (screen is ${m.screen[0]}×${m.screen[1]})`;
   el.textContent = `Now: H.264 ${size} at up to ${m.fps} fps, encoded by ${ENCODERS[m.encoder] || m.encoder || "…"}${m.enc_note ? ` (Intel encoder not used: ${m.enc_note})` : ""}, ` +
     (m.capture === "gpu"
       ? `captured + resized on the graphics chip · capture ${m.cap_ms} ms + encode ${m.enc_ms} ms per frame · `
@@ -395,6 +397,7 @@ async function onMessage(ev) {
   else if (m.t === "window_closed") { setWindowMode(null); toast("That window was closed"); }
   else if (m.t === "error") toast(m.msg);
   else if (m.t === "textfocus") onTextFocus(m.on);
+  else if (m.t === "clip") onPcClip(m.text);
 }
 
 setInterval(() => {
@@ -633,6 +636,7 @@ const deskTyping = (e) => {
 document.addEventListener("keydown", (e) => {
   if (!deskTyping(e) || e.isComposing) return;
   const k = codeToKey(e.code); if (!k) return;
+  if (S.clipSync && isPasteKey(e)) { if (!e.repeat) startPaste(e, k); return; }   // see "copy and paste"
   e.preventDefault();                               // keep Ctrl+S, F5, Tab… for the PC, not this browser
   desk.keys.set(e.code, k); send({ t: "key", k, a: "down", mods: [] });
 });
@@ -640,6 +644,52 @@ document.addEventListener("keyup", (e) => {
   const k = desk.keys.get(e.code); if (!k) return;
   e.preventDefault(); desk.keys.delete(e.code); send({ t: "key", k, a: "up", mods: [] });
 });
+// ---- copy and paste between this device and the PC
+// Copying on the PC: the PC sends the text over and it goes on this device's clipboard.
+// Pasting (Ctrl+V, Shift+Insert): the browser's own paste hands over this device's clipboard
+// (no permission needed); it goes on the PC's clipboard first, then the PC gets Ctrl+V.
+let clipFromPC = null, clipPending = null, pasteWait = null;
+function onPcClip(text) {
+  if (typeof text !== "string") return;
+  clipFromPC = text; clipPending = text; writeLocalClip();
+}
+async function writeLocalClip() {
+  const text = clipPending;
+  if (text == null || !navigator.clipboard || !navigator.clipboard.writeText) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    if (clipPending === text) clipPending = null;
+    if (!store.get("clipHint", false)) { store.set("clipHint", true); toast("Copied on your PC, so it's on this device's clipboard too. Paste works both ways.", 4500); }
+  } catch {}   // this page isn't focused yet: tried again on the next touch, click or key
+}
+for (const ev of ["pointerdown", "keydown", "focus"]) window.addEventListener(ev, () => { if (clipPending != null) writeLocalClip(); }, true);
+const isPasteKey = (e) => (e.code === "KeyV" && (e.ctrlKey || e.metaKey) && !e.altKey) || (e.code === "Insert" && e.shiftKey && !e.ctrlKey);
+function startPaste(e, k) {
+  if (pasteWait) return;
+  // the PC is Windows or Linux: a Mac's Cmd+V means Ctrl+V there
+  const need = [(e.ctrlKey || (e.metaKey && info && info.platform !== "Darwin")) && "ctrl", e.shiftKey && "shift",
+    e.metaKey && info && info.platform === "Darwin" && "cmd"].filter(Boolean);
+  pasteWait = { k, need, timer: setTimeout(pasteFallback, 250) };
+}
+async function pasteFallback() {   // no paste event (unusual): ask for the clipboard instead
+  let text = null;
+  try { text = await Promise.race([navigator.clipboard.readText(), new Promise((r) => setTimeout(() => r(null), 2000))]); } catch {}
+  finishPaste(text);
+}
+document.addEventListener("paste", (e) => {
+  if (!pasteWait) return;
+  e.preventDefault();
+  finishPaste(e.clipboardData ? e.clipboardData.getData("text/plain") : null);
+});
+function finishPaste(text) {
+  if (!pasteWait) return;
+  const { k, need, timer } = pasteWait; clearTimeout(timer); pasteWait = null;
+  if (text && text !== clipFromPC && text.length <= 512 * 1024) { send({ t: "clip", text }); clipFromPC = text; }
+  const held = new Set(desk.keys.values());
+  const isHeld = (m) => held.has(m) || held.has(m + "_r");
+  if (need.every(isHeld)) { send({ t: "key", k, a: "down", mods: [] }); send({ t: "key", k, a: "up", mods: [] }); }
+  else send({ t: "key", k, mods: need });   // let go of Ctrl already: press it along with the key
+}
 function deskReleaseAll() {   // the window lost focus mid-press: don't leave keys or buttons held on the PC
   for (const k of desk.keys.values()) send({ t: "key", k, a: "up", mods: [] });
   for (const b of desk.buttons) send({ t: "btn", b, a: "up" });
@@ -650,6 +700,7 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) deskR
 
 stage.addEventListener("pointerdown", (e) => {
   if (!view) return;
+  stopGlide();
   stage.setPointerCapture(e.pointerId);
   const r = stage.getBoundingClientRect();
   const p = { x: e.clientX - r.left, y: e.clientY - r.top, t: performance.now() };
@@ -717,6 +768,7 @@ stage.addEventListener("pointermove", (e) => {
     } else if (g.kind === "drag") {
       const [nx, ny] = toNorm(x, y); setLocalCursor(nx, ny); send({ t: "move", x: nx, y: ny });
       loupe = { x: clamp(x, 0, stageW), y: clamp(y, 0, stageH) }; draw();
+      edgeScroll(x, y);
     } else { // touch mode pan
       ox += dx; oy += dy; constrain(); draw();
     }
@@ -734,6 +786,8 @@ stage.addEventListener("pointermove", (e) => {
       // keep the content point under the initial midpoint under the current midpoint
       const cx = (g.m0.x - g.ox0) / g.z0, cy = (g.m0.y - g.oy0) / g.z0;
       zoom = nz; ox = m.x - cx * nz; oy = m.y - cy * nz;
+      (g.mids || (g.mids = [])).push({ t: now, x: m.x, y: m.y, z: nz });
+      while (g.mids.length > 1 && now - g.mids[0].t > 100) g.mids.shift();
       zoomPreset = zoom > 1.01 ? "custom" : "fit";
       if (zoom > 1.01 && touchy() && !store.get("zoomHint", false)) {
         store.set("zoomHint", true); toast("Zoomed in: swipe to scroll, two fingers to move around", 4000);
@@ -752,6 +806,52 @@ stage.addEventListener("pointermove", (e) => {
     }
   }
 });
+
+// ---- zoomed in: dragging near an edge scrolls the view along; a flick of two fingers glides on
+const EDGE = 56;                      // px from the edge where dragging starts scrolling the view
+let edgeRaf = 0, edgeAt = null, glideRaf = 0;
+function edgeSpeed(c, len) {          // px per ms: faster the closer to the edge
+  if (c < EDGE) return 0.15 + 0.85 * (1 - Math.max(0, c) / EDGE);
+  if (c > len - EDGE) return -(0.15 + 0.85 * (1 - Math.max(0, len - c) / EDGE));
+  return 0;
+}
+function edgeScroll(x, y) {
+  edgeAt = { x, y };
+  if (!edgeRaf && zoom > 1.01) { let last = performance.now(); edgeRaf = requestAnimationFrame(function step(now) {
+    edgeRaf = 0;
+    if (!g || g.kind !== "drag" || !touchy() || !edgeAt || zoom <= 1.01) return;
+    const vx = edgeSpeed(edgeAt.x, stageW), vy = edgeSpeed(edgeAt.y, stageH);
+    if (!vx && !vy) return;
+    const dt = Math.min(50, now - last); last = now;
+    const bx = ox, by = oy;
+    ox += vx * dt; oy += vy * dt; constrain();
+    if (ox !== bx || oy !== by) {     // the picture moved under the finger: the pointer follows it
+      const [nx, ny] = toNorm(edgeAt.x, edgeAt.y); setLocalCursor(nx, ny); send({ t: "move", x: nx, y: ny });
+      draw();
+    }
+    edgeRaf = requestAnimationFrame(step);
+  }); }
+}
+function glideAfterPan(mids, z0) {
+  if (!mids || mids.length < 2 || zoom <= 1.01) return;
+  const a = mids[0], b = mids[mids.length - 1], span = b.t - a.t;
+  // each finger reports its move separately, so one sample can catch the zoom half-updated:
+  // judge by whichever of the last two is steadier
+  const zEnd = Math.min(...mids.slice(-2).map((q) => Math.abs(q.z / z0 - 1)));
+  if (span < 20 || performance.now() - b.t > 80 || zEnd > 0.08) return;  // a zoom, not a flick
+  let vx = (b.x - a.x) / span, vy = (b.y - a.y) / span;
+  if (Math.hypot(vx, vy) < 0.3) return;
+  let last = performance.now();
+  glideRaf = requestAnimationFrame(function step(now) {
+    const dt = Math.min(50, now - last); last = now;
+    const k = Math.pow(0.995, dt); vx *= k; vy *= k;
+    const bx = ox, by = oy;
+    ox += vx * dt; oy += vy * dt; constrain(); draw();
+    if (ox === bx && oy === by) vx = vy = 0;       // reached the edge
+    glideRaf = Math.hypot(vx, vy) > 0.02 ? requestAnimationFrame(step) : 0;
+  });
+}
+function stopGlide() { if (glideRaf) cancelAnimationFrame(glideRaf); glideRaf = 0; }
 
 function endPointer(e) {
   const p0 = pts.get(e.pointerId);
@@ -800,6 +900,7 @@ function endPointer(e) {
     } else send({ t: "btn", b: "right", a: "click" });
     haptic(15);
   } else if (g.kind === "two" && g.moved === "pinch") {
+    glideAfterPan(g.mids, g.z0);
     sendDim();
     $("zoomBtn").classList.toggle("on", zoom > 1.01);
     $("zoomBtn").querySelector("span").textContent = zoom > 1.01 ? Math.round(zoom * 10) / 10 + "×" : "Fit";
@@ -1225,6 +1326,7 @@ function openSettings() {
   $("setSpeed").value = S.speed;
   $("setNatural").checked = S.natural;
   $("setAutoKb").checked = S.autoKb;
+  $("setClipSync").checked = S.clipSync;
   $("setRelay").value = S.relay;
   $("macHint").textContent = info && info.mac ? `This computer's MAC address: ${info.mac}` : "";
   $("relayLinkStatus").textContent = S.relayToken ? "Relay linked ✓" : "";
@@ -1300,6 +1402,7 @@ $("setEngine").onchange = (e) => {
 $("setSpeed").oninput = (e) => save("speed", +e.target.value);
 $("setNatural").onchange = (e) => save("natural", e.target.checked);
 $("setAutoKb").onchange = (e) => save("autoKb", e.target.checked);
+$("setClipSync").onchange = (e) => { save("clipSync", e.target.checked); send({ t: "cfg", clip: e.target.checked }); };
 $("relayLogin").onclick = async () => {
   const url = $("setRelay").value.trim().replace(/\/+$/, "");
   if (!url) { save("relay", ""); save("relayToken", ""); $("relayLinkStatus").textContent = "Relay removed"; return; }
