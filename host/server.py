@@ -338,6 +338,10 @@ class Session:
         self.last_region_check = 0.0
         self.codec = "jpeg"     # or "h264" when the phone can decode it and PyAV is installed
         self.tf_task = None  # pending "did that tap land in a text box?" question
+        # full resolution (graphics chip): dropped for a while when it can't keep the picture smooth
+        self.full_off_until, self.full_backoff = 0.0, 120.0
+        self.fr_at, self.fr_waited, self.fr_frames = time.monotonic(), 0.0, 0
+        self.full_note = None
         self.clip_on = False    # share copy and paste with this viewer
         self.clip_from_viewer = None
         self.inflight = collections.deque()  # send times of frames the phone hasn't confirmed yet
@@ -437,12 +441,39 @@ class Session:
         enc = self.vstate.get("encoder") or ""
         return bool(enc) and not enc.startswith(("libx264", "libopenh264"))
 
+    def full_res_on(self):
+        return bool(self.hw_encoder() and self.view and time.monotonic() >= self.full_off_until
+                    and max(self.view["width"], self.view["height"]) > self.dim)
+
+    def check_full_res(self):
+        """Full resolution only while it keeps the picture smooth. If frames wait on the viewer
+        (decoding and drawing big pictures takes it longer) or capturing them eats most of a frame's
+        time, go back to the viewer's window size for a while; still screens are sent sharp anyway."""
+        now = time.monotonic()
+        span = now - self.fr_at
+        if span < 4.0:
+            return
+        if self.full_res_on() and self.fr_frames >= 8:      # judged while things move on screen
+            work = (self.vstate.get("cap_ms", 0) + self.vstate.get("enc_ms", 0)) / 1000
+            budget = 1.0 / max(1, min(self.fps, 30))
+            waiting = self.fr_waited / span
+            if waiting > 0.2 or work > 0.7 * budget:
+                self.full_off_until = now + self.full_backoff
+                log.info("full resolution paused for %ds: waiting %.0f%%, capture+encode %.0f ms",
+                         self.full_backoff, waiting * 100, work * 1000)
+                self.full_note = "full resolution paused: it couldn't stay smooth"
+                self.full_backoff = min(self.full_backoff * 3, 1800.0)
+                self.vstate["force_key"] = True
+        elif now >= self.full_off_until:
+            self.full_note = None
+        self.fr_at, self.fr_waited, self.fr_frames = now, 0.0, 0
+
     def video_dim(self):
         # at low bitrates a smaller picture stays sharper than a big blurry one
         br = self.vstate["bitrate"]
         cap = 2560 if br >= 4_000_000 else 1920 if br >= 2_000_000 else 1600 if br >= 1_200_000 else 1280 if br >= 700_000 else 960
         want = self.dim
-        if self.hw_encoder() and self.view:
+        if self.full_res_on():
             # the graphics chip encodes: send the screen at its own resolution, not just the size of
             # the viewer's window, so the browser shrinks it smoothly and zooming in is sharp at once
             want = max(want, self.view["width"], self.view["height"])
@@ -479,6 +510,7 @@ class Session:
                                  "capture": v.get("capture"), "cap_ms": round(v.get("cap_ms", 0)),
                                  "enc_ms": round(v.get("enc_ms", 0)), "scale_ms": round(v.get("scale_ms", 0)), "conv": video.CONVERTER, "conv_info": video.CONV_INFO, "size": v.get("size"),
                                  "screen": [self.view["width"], self.view["height"]] if self.view else None,
+                                 "full_note": self.full_note,
                                  "kbps": v["bitrate"] // 1000, "fps": self.fps,
                                  "cpu": cpu_percent(), "own_cpu": own_cpu_percent(),
                                  "gpu_note": capture._gpu["error"] if v.get("capture") != "gpu" else None,
@@ -501,11 +533,13 @@ class Session:
                 try:
                     await asyncio.wait_for(self.acked.wait(), 3.0)
                     self.waited += time.monotonic() - w0
+                    self.fr_waited += time.monotonic() - w0
                 except asyncio.TimeoutError:
                     self.inflight.clear()  # confirmations lost (phone asleep?): start over
                     self.vstate["force_key"] = True
             if self.codec == "h264":
                 self.adapt_bitrate()
+                self.check_full_res()
             t0 = time.monotonic()
             if t0 - self.lock_check > 1.0:  # tell the phone when the lock screen is up (it can't be seen from here)
                 self.lock_check = t0
@@ -544,6 +578,7 @@ class Session:
                     frame = (packets, size) if packets else None
                     if packets:
                         self.still_sent = False
+                        self.fr_frames += 1
                     elif not self.still_sent and self.vstate["bitrate"] >= 1_000_000 and not self.ws.closed:
                         # the screen stopped changing: send one sharp full-resolution picture
                         self.still_sent = True

@@ -196,7 +196,7 @@ async function start() {
   try {
     info = await api("/api/info", { timeout: 8000 });
   } catch (e) {
-    if (token) goOffline();
+    if (token) goOffline(e);
     return;
   }
   show("viewer");
@@ -365,7 +365,7 @@ function showStreamInfo() {
   if (!el) return;
   if (!m || m.codec !== "h264") { el.textContent = streamCodec === "h264" ? "" : "Now: pictures (JPEG)."; return; }
   let size = m.size ? `${m.size[0]}×${m.size[1]}` : "";
-  if (m.size && m.screen) size += Math.max(...m.size) >= Math.max(...m.screen) - 2 ? " (the screen's full resolution)" : ` (screen is ${m.screen[0]}×${m.screen[1]})`;
+  if (m.size && m.screen) size += Math.max(...m.size) >= Math.max(...m.screen) - 2 ? " (the screen's full resolution)" : ` (screen is ${m.screen[0]}×${m.screen[1]}${m.full_note ? "; " + m.full_note + ", sharp when still" : ""})`;
   el.textContent = `Now: H.264 ${size} at up to ${m.fps} fps, encoded by ${ENCODERS[m.encoder] || m.encoder || "…"}${m.enc_note ? ` (Intel encoder not used: ${m.enc_note})` : ""}, ` +
     (m.capture === "gpu"
       ? `captured + resized on the graphics chip · capture ${m.cap_ms} ms + encode ${m.enc_ms} ms per frame · `
@@ -1457,9 +1457,23 @@ $("relayLogin").onclick = async () => {
 };
 
 // ------------------------------------------------------------------ offline + Wake-on-LAN
-function goOffline() {
+function goOffline(err) {
   if (ws) { ws.onclose = null; ws.close(); wsOpen = false; }
   closeSheets(); show("offline");
+  // after Try again: show "Checking…" for a moment at least, so the tap visibly did something
+  const retried = Date.now() - retryAt < 15000;
+  setTimeout(() => {
+    $("retryBtn").disabled = false; $("retryBtn").textContent = "Try again";
+    if (retried) toast("Still can't reach your computer", 2000);
+  }, retried ? Math.max(0, 900 - (Date.now() - retryAt)) : 0);
+  retryAt = 0;
+  // say what actually went wrong: often it's this device that lost the way there, not the computer
+  const why = err && err.message;
+  $("offlineWhy").classList.toggle("hidden", !why);
+  if (why) $("offlineWhy").textContent = (/reach/i.test(why)
+    ? `This device couldn't reach ${location.hostname}. If you're using Tailscale, open the Tailscale app here and check it's connected (toggle it off and on), then try again.`
+    : /in time/i.test(why) ? `${location.hostname} didn't answer within 8 seconds. It may be busy or waking up.`
+    : `Details: ${why}`);
   $("wakeBtn").classList.toggle("hidden", !S.relay);
   $("offlineMsg").textContent = S.relay
     ? "It may be shut down, asleep, or disconnected. Tap Power on to wake it."
@@ -1497,7 +1511,13 @@ async function wakeHost() {
   } catch (e) { toast("Wake failed: " + e.message, 4000); }
 }
 $("wakeBtn").onclick = wakeHost;
-$("retryBtn").onclick = () => { $("offlineTitle").textContent = "Computer is offline"; start(); };
+let retryAt = 0;
+$("retryBtn").onclick = () => {
+  retryAt = Date.now();
+  $("offlineTitle").textContent = "Computer is offline";
+  $("retryBtn").disabled = true; $("retryBtn").textContent = "Checking…";
+  start();
+};
 $("offlineSettings").onclick = openSettings;
 
 // ------------------------------------------------------------------ More menu
