@@ -803,9 +803,21 @@ for (const ev of ["pointerdown", "keydown", "focus"]) window.addEventListener(ev
 // Ctrl+V, right-click Paste and Recent copies all have it, without waiting for a paste.
 let lastLocalClip = null, clipReadState = "unknown";
 async function clipReadPermission() {
-  try { clipReadState = (await navigator.permissions.query({ name: "clipboard-read" })).state; }
+  try {
+    const st = await navigator.permissions.query({ name: "clipboard-read" });
+    clipReadState = st.state;
+    st.onchange = () => { clipReadPermission().then((x) => { if (x === "granted") syncLocalClip(); }); };
+  }
   catch { clipReadState = "unsupported"; }
-  document.querySelectorAll(".clipAllow").forEach((b) => b.classList.toggle("hidden", clipReadState !== "prompt" || !navigator.clipboard || !navigator.clipboard.readText));
+  const canRead = !!(navigator.clipboard && navigator.clipboard.readText);
+  document.querySelectorAll(".clipAllow").forEach((b) => b.classList.toggle("hidden", !canRead || (clipReadState !== "prompt" && clipReadState !== "unsupported")));
+  // say plainly whether this device's copies reach the PC by themselves, and if not, why
+  const msg = !S.clipSync ? "This device's copies: not sent (sharing copy and paste is off in Settings)."
+    : !canRead ? "This device's copies: this browser can't read the clipboard, so paste with Ctrl+V to send one."
+    : clipReadState === "granted" ? "This device's copies: sent to the PC by themselves while PocketDesk is in front ✓"
+    : clipReadState === "denied" ? "This device's copies: blocked by the browser. Click the icon left of the address (or the app's ⋯ menu > App info), allow Clipboard, then reload."
+    : "This device's copies: not allowed yet. Click the button above and choose Allow.";
+  document.querySelectorAll(".clipState").forEach((el) => el.textContent = msg);
   return clipReadState;
 }
 async function syncLocalClip(force) {
@@ -821,6 +833,13 @@ async function syncLocalClip(force) {
   addClipHist(text);
 }
 clipReadPermission().then((st) => { if (st === "granted") syncLocalClip(); });
+// not decided yet: ask once, at the first click or tap into PocketDesk (the browser needs one)
+window.addEventListener("pointerdown", async () => {
+  if (clipReadState !== "prompt" || !S.clipSync || !wsOpen || store.get("clipAsked", false)) return;
+  store.set("clipAsked", true);
+  await syncLocalClip(true);
+  clipReadPermission();
+}, true);
 window.addEventListener("focus", () => setTimeout(syncLocalClip, 150));
 document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(syncLocalClip, 150); });
 setInterval(syncLocalClip, 1500);
