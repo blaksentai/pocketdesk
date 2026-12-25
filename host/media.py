@@ -238,12 +238,25 @@ def clipboard_history():
     status is "Success", "ClipboardHistoryDisabled" or "AccessDenied"."""
     if SYSTEM != "Windows":
         return "unsupported", []
+    import base64
     import json
-    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _HISTORY_PS],
-                       capture_output=True, timeout=20, creationflags=NO_WINDOW)
-    if r.returncode != 0:
-        raise OSError((r.stderr or b"").decode(errors="replace").strip()[:300] or "command failed")
-    d = json.loads(r.stdout.decode("utf-8-sig") or "{}")
+    import winsignin
+    cmd = ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+           base64.b64encode(_HISTORY_PS.encode("utf-16-le")).decode()]
+    # clipboard history belongs to the person signed in; as the unlock service (SYSTEM) it
+    # would read SYSTEM's own, empty one
+    if getattr(winsignin, "SYSTEM_MODE", False):
+        out = _run_as_signed_in_user(cmd, 25)
+    else:
+        r = subprocess.run(cmd, capture_output=True, timeout=25, creationflags=NO_WINDOW)
+        if r.returncode != 0:
+            raise OSError((r.stderr or b"").decode(errors="replace").strip()[:300] or "command failed")
+        out = r.stdout
+    text = out.decode("utf-8-sig", errors="replace")
+    line = next((l for l in reversed(text.splitlines()) if l.strip().startswith("{")), None)
+    if not line:
+        raise OSError(text.strip()[:300] or "no answer")
+    d = json.loads(line)
     items = d.get("items") or []
     if isinstance(items, str):      # PowerShell turns a one-item list into the item
         items = [items]
@@ -581,11 +594,9 @@ def _run_as_signed_in_user(cmd, timeout):
         env, HERE, si)
     ht.Close()
     wr.Close()
-    out = b""
-    try:
-        if win32event.WaitForSingleObject(hp, int(timeout * 1000)) != win32event.WAIT_OBJECT_0:
-            win32process.TerminateProcess(hp, 1)
-            raise TimeoutError("the media helper didn't answer")
+    chunks = []
+
+    def reader():   # read while it runs: a long answer would fill the pipe and stall it otherwise
         while True:
             try:
                 _, chunk = win32file.ReadFile(rd, 65536)
@@ -593,11 +604,19 @@ def _run_as_signed_in_user(cmd, timeout):
                 break
             if not chunk:
                 break
-            out += chunk
+            chunks.append(chunk)
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    try:
+        if win32event.WaitForSingleObject(hp, int(timeout * 1000)) != win32event.WAIT_OBJECT_0:
+            win32process.TerminateProcess(hp, 1)
+            raise TimeoutError("the helper didn't answer")
+        t.join(2)
     finally:
-        rd.Close()
         hp.Close()
-    return out
+        if not t.is_alive():
+            rd.Close()
+    return b"".join(chunks)
 
 
 def _smtc(*args):

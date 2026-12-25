@@ -732,14 +732,18 @@ async function loadClipHist() {
   try {
     const d = await api("/api/cliphist", { timeout: 25000 });
     chItems = d.items || [];
-    $("chWinOff").classList.toggle("hidden", d.windows_history !== "ClipboardHistoryDisabled");
+    const w = d.windows_history;
+    $("chWinOff").classList.toggle("hidden", !w || w === "Success" || w === "unsupported");
+    $("chWinOff").textContent = w === "ClipboardHistoryDisabled"
+      ? "Older copies appear here too once clipboard history is on for the PC: in Windows Settings, System, Clipboard, turn on Clipboard history."
+      : `Couldn't read the PC's own clipboard history (${w}), so only copies made since PocketDesk started are here.`;
   } catch {}
   chPicked = []; renderClipHist();
 }
 function addClipHist(text) {
   if (typeof text !== "string" || !text.trim() || text.length > 20000) return;
   chItems = [text, ...chItems.filter((t) => t !== text)].slice(0, 50); chPicked = [];
-  if (!$("sheet-clipboard").classList.contains("hidden")) renderClipHist();
+  if (!$("sheet-cliphist").classList.contains("hidden")) renderClipHist();
 }
 function renderClipHist() {
   const list = chList(), box = $("chList");
@@ -1326,7 +1330,7 @@ function updateModeBtn() {
 // ------------------------------------------------------------------ sheets
 function openSheet(id) {
   closeSheets(true);
-  if (id === "sheet-clipboard") { chPicked = []; renderClipHist(); loadClipHist(); }
+  if (id === "sheet-cliphist") { chPicked = []; renderClipHist(); loadClipHist(); }
   $("toast").classList.add("hidden");
   $("scrim").classList.remove("hidden"); $(id).classList.remove("hidden");
 }
@@ -1620,6 +1624,7 @@ document.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("clic
   if (w === "files") openFiles();
   else if (w === "media") openMedia();
   else if (w === "clipboard") openSheet("sheet-clipboard");
+  else if (w === "cliphist") openSheet("sheet-cliphist");
   else if (w === "power") openPower();
   else openSettings();
 }));
@@ -1799,6 +1804,7 @@ $("chPaste").onclick = () => {
   send({ t: "key", k: "v", mods: [info && info.platform === "Darwin" ? "cmd" : "ctrl"] });
   toast(parts.length > 1 ? `Pasted ${parts.length} entries` : "Pasted", 1500); haptic(10);
 };
+$("chOpen").onclick = () => openSheet("sheet-cliphist");
 $("chClear").onclick = async () => {
   try { await api("/api/cliphist", { method: "DELETE" }); chItems = []; chPicked = []; renderClipHist(); }
   catch (e) { toast(e.message); }

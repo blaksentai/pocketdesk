@@ -8,3 +8,4 @@ __pycache__/
 .DS_Store
 host/.installed_version
 host/.slow_encoders.json
+host/clip_history.dat*

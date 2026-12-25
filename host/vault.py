@@ -152,3 +152,23 @@ def clear():
             subprocess.run(["secret-tool", "clear", "app", "pocketdesk"], capture_output=True)
     except OSError:
         pass
+
+
+# ------------------------------------------------------------------ sealing other private data
+def seal(data: bytes) -> str:
+    """Encrypt data that must stay on this computer (e.g. recent clipboard copies)."""
+    if SYSTEM == "Windows":
+        return "dpapi:" + base64.b64encode(_dpapi(data, True)).decode()
+    cfg = auth.load_config()
+    if "seal_key" not in cfg:
+        cfg["seal_key"] = secrets.token_bytes(32).hex()
+        auth.save_config(cfg)
+    return "k:" + _encrypt(bytes.fromhex(cfg["seal_key"]), data)
+
+
+def unseal(blob: str) -> bytes:
+    if blob.startswith("dpapi:"):
+        return _dpapi(base64.b64decode(blob[6:]), False)
+    if blob.startswith("k:"):
+        return _decrypt(bytes.fromhex(auth.load_config()["seal_key"]), blob[2:])
+    raise ValueError("unknown sealed format")

@@ -892,9 +892,52 @@ def _apply_awake():
 
 # ------------------------------------------------------------------ recent copies
 # The last 50 things copied on this PC (whether or not anyone is connected) or pasted onto it from
-# a viewer, for the Clipboard sheet's "Recent copies". Kept in memory only: copies can be private.
+# a viewer, for the Clipboard sheet's "Recent copies". Saved encrypted (copies can be private) so
+# a restart or update doesn't empty it; it never leaves this computer except to a signed-in viewer.
 CLIP_HIST_MAX, CLIP_HIST_ITEM = 50, 20000
+CLIP_HIST_FILE = os.path.join(HERE, "clip_history.dat")
 CLIP_HIST = []
+_clip_save = {"pending": False}
+
+
+def _clip_hist_load():
+    try:
+        import vault
+        with open(CLIP_HIST_FILE, encoding="ascii") as f:
+            items = json.loads(vault.unseal(f.read().strip()).decode("utf-8"))
+        CLIP_HIST[:] = [t for t in items if isinstance(t, str)][:CLIP_HIST_MAX]
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log.info("couldn't read the saved recent copies: %s", e)
+
+
+def _clip_hist_write(items):
+    import vault
+    if not items:
+        if os.path.exists(CLIP_HIST_FILE):
+            os.remove(CLIP_HIST_FILE)
+        return
+    tmp = CLIP_HIST_FILE + ".tmp"
+    with open(tmp, "w", encoding="ascii") as f:
+        f.write(vault.seal(json.dumps(items).encode("utf-8")))
+    os.replace(tmp, CLIP_HIST_FILE)
+
+
+def clip_hist_save_soon():
+    """Save a few seconds later, once a burst of copies is over."""
+    if _clip_save["pending"]:
+        return
+    _clip_save["pending"] = True
+
+    async def later():
+        await asyncio.sleep(3)
+        _clip_save["pending"] = False
+        try:
+            await asyncio.to_thread(_clip_hist_write, list(CLIP_HIST))
+        except Exception as e:
+            log.info("couldn't save the recent copies: %s", e)
+    asyncio.get_running_loop().create_task(later())
 
 
 def clip_hist_add(text):
@@ -904,6 +947,7 @@ def clip_hist_add(text):
         CLIP_HIST.remove(text)
     CLIP_HIST.insert(0, text)
     del CLIP_HIST[CLIP_HIST_MAX:]
+    clip_hist_save_soon()
 
 
 _hist_import = {"done": False, "at": 0.0, "status": None}
@@ -919,6 +963,7 @@ async def clip_hist_import():
         status, items = await asyncio.to_thread(media.clipboard_history)
     except Exception as e:
         log.info("couldn't read Windows' clipboard history: %s", e)
+        _hist_import["status"] = str(e)[:160] or type(e).__name__
         return
     _hist_import["status"] = status
     if status != "Success":
@@ -930,10 +975,13 @@ async def clip_hist_import():
         if isinstance(t, str) and t.strip() and len(t) <= CLIP_HIST_ITEM and t not in CLIP_HIST:
             CLIP_HIST.append(t)
     del CLIP_HIST[CLIP_HIST_MAX:]
+    clip_hist_save_soon()
     log.info("brought in %d entries from Windows' clipboard history", len(items))
 
 
 async def _clip_hist_loop(app):
+    await asyncio.to_thread(_clip_hist_load)
+
     async def loop():
         await clip_hist_import()
         win = platform.system() == "Windows"
@@ -965,6 +1013,7 @@ async def cliphist_get(request):
 @require_auth
 async def cliphist_clear(request):
     CLIP_HIST.clear()
+    clip_hist_save_soon()
     return web.json_response({"ok": True})
 
 
