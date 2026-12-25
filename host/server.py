@@ -706,6 +706,7 @@ class Session:
             if self.clip_on:
                 text = str(m.get("text", ""))[:media.CLIP_MAX]
                 self.clip_from_viewer = text
+                clip_hist_add(text)
                 try:
                     await asyncio.to_thread(media.set_clipboard, text)
                 except Exception as e:
@@ -889,6 +890,55 @@ def _apply_awake():
         pass
 
 
+# ------------------------------------------------------------------ recent copies
+# The last 50 things copied on this PC (whether or not anyone is connected) or pasted onto it from
+# a viewer, for the Clipboard sheet's "Recent copies". Kept in memory only: copies can be private.
+CLIP_HIST_MAX, CLIP_HIST_ITEM = 50, 20000
+CLIP_HIST = []
+
+
+def clip_hist_add(text):
+    if not isinstance(text, str) or not text.strip() or len(text) > CLIP_HIST_ITEM:
+        return
+    if text in CLIP_HIST:
+        CLIP_HIST.remove(text)
+    CLIP_HIST.insert(0, text)
+    del CLIP_HIST[CLIP_HIST_MAX:]
+
+
+async def _clip_hist_loop(app):
+    async def loop():
+        win = platform.system() == "Windows"
+        if not win and not media.clipboard_supported():
+            return
+        seq = None
+        while True:
+            await asyncio.sleep(0.5 if win else 2.0)
+            try:
+                if win:
+                    n = media.clipboard_seq()       # cheap: just a counter
+                    if n == seq:
+                        continue
+                    seq = n                         # (the first look takes what's already copied)
+                text = await asyncio.to_thread(media.get_clipboard)
+            except Exception:
+                continue
+            if text and (not CLIP_HIST or CLIP_HIST[0] != text):
+                clip_hist_add(text)
+    app["clip_hist_loop"] = asyncio.create_task(loop())
+
+
+@require_auth
+async def cliphist_get(request):
+    return web.json_response({"items": CLIP_HIST})
+
+
+@require_auth
+async def cliphist_clear(request):
+    CLIP_HIST.clear()
+    return web.json_response({"ok": True})
+
+
 async def _keep_awake_loop(app):
     """Repeat the request every 20 s, so nothing that clears it (a driver, a power plan change)
     lets the screen go off for long while a phone is watching."""
@@ -934,6 +984,9 @@ def static_file(name, ctype=None):
 def make_app():
     app = web.Application(middlewares=[security_headers])
     app.on_startup.append(_keep_awake_loop)
+    app.on_startup.append(_clip_hist_loop)
+    app.router.add_get("/api/cliphist", cliphist_get)
+    app.router.add_delete("/api/cliphist", cliphist_clear)
     app.router.add_get("/", index_page)
     app.router.add_get("/sw.js", static_file("sw.js", "application/javascript"))
     app.router.add_get("/manifest.webmanifest", static_file("manifest.webmanifest", "application/manifest+json"))

@@ -666,6 +666,26 @@ const deskTyping = (e) => {
   if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return false;
   return !document.querySelector(".sheet:not(.hidden)");
 };
+// Full screen (laptops): the browser then lets the page have the system keys, so Win+V, Win+E,
+// Alt+Tab and the Windows key itself go to the PC instead of this device. Holding Esc leaves.
+const canLockKeys = !!(navigator.keyboard && navigator.keyboard.lock && document.documentElement.requestFullscreen)
+  && matchMedia("(pointer: fine)").matches;
+if (canLockKeys) $("fsBtn").classList.remove("hidden");
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else document.documentElement.requestFullscreen({ navigationUI: "hide" }).catch((e) => toast("Couldn't go full screen: " + e.message));
+}
+document.addEventListener("fullscreenchange", () => {
+  const on = !!document.fullscreenElement;
+  $("fsBtn").classList.toggle("on", on);
+  $("fsBtn").querySelector("span").textContent = on ? "Exit full" : "Full screen";
+  if (!navigator.keyboard || !navigator.keyboard.lock) return;
+  if (on) {
+    navigator.keyboard.lock().then(() => {
+      if (!store.get("fsHint", false)) { store.set("fsHint", true); toast("Full screen: Windows keys like Win+V now go to the PC. Hold Esc to leave.", 5000); }
+    }).catch(() => {});
+  } else navigator.keyboard.unlock();
+});
 // The Windows key is held back until we know it's for the PC. This device's own Windows takes
 // combinations like Win+V (its clipboard history) or Win+D before the browser sees the second key;
 // passing the lone Windows key on would open the PC's Start menu, which then takes the paste.
@@ -703,14 +723,18 @@ document.addEventListener("keyup", (e) => {
 // Pasting (Ctrl+V, Shift+Insert): the browser's own paste hands over this device's clipboard
 // (no permission needed); it goes on the PC's clipboard first, then the PC gets Ctrl+V.
 let clipFromPC = null, clipPending = null, pasteWait = null;
-// Recent copies, kept on this device (the last 25): several can be pasted onto the PC at once.
-const CH_MAX = 25, CH_ITEM_MAX = 20000;
-let chPicked = [];      // indexes into the list, in the order they were tapped
-function chList() { return store.get("clipHist", []); }
+// Recent copies: the PC keeps the last 50 things copied on it or pasted onto it (shared by every
+// device that connects); several can be pasted onto the PC at once.
+let chItems = [], chPicked = [];      // picked: indexes into the list, in the order they were tapped
+store.del("clipHist");                 // an earlier version kept the list on this device
+function chList() { return chItems; }
+async function loadClipHist() {
+  try { chItems = (await api("/api/cliphist", { timeout: 6000 })).items || []; } catch {}
+  chPicked = []; renderClipHist();
+}
 function addClipHist(text) {
-  if (typeof text !== "string" || !text.trim() || text.length > CH_ITEM_MAX) return;
-  const list = [text, ...chList().filter((t) => t !== text)].slice(0, CH_MAX);
-  store.set("clipHist", list); chPicked = [];
+  if (typeof text !== "string" || !text.trim() || text.length > 20000) return;
+  chItems = [text, ...chItems.filter((t) => t !== text)].slice(0, 50); chPicked = [];
   if (!$("sheet-clipboard").classList.contains("hidden")) renderClipHist();
 }
 function renderClipHist() {
@@ -747,7 +771,9 @@ async function writeLocalClip() {
   } catch {}   // this page isn't focused yet: tried again on the next touch, click or key
 }
 for (const ev of ["pointerdown", "keydown", "focus"]) window.addEventListener(ev, () => { if (clipPending != null) writeLocalClip(); }, true);
-const isPasteKey = (e) => (e.code === "KeyV" && (e.ctrlKey || e.metaKey) && !e.altKey) || (e.code === "Insert" && e.shiftKey && !e.ctrlKey);
+// Cmd+V pastes only on a Mac; on Windows that's the Windows key, and Win+V is clipboard history
+const viewerIsMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const isPasteKey = (e) => (e.code === "KeyV" && (e.ctrlKey || (e.metaKey && viewerIsMac)) && !e.altKey) || (e.code === "Insert" && e.shiftKey && !e.ctrlKey);
 function startPaste(e, k) {
   if (pasteWait) return;
   // the PC is Windows or Linux: a Mac's Cmd+V means Ctrl+V there
@@ -1281,6 +1307,7 @@ document.querySelectorAll("#toolbar button").forEach((b) => b.addEventListener("
   else if (act === "apps") openApps();
   else if (act === "power") openPower();
   else if (act === "settings") openSheet("sheet-more");
+  else if (act === "fullscreen") toggleFullscreen();
 }));
 function updateModeBtn() {
   const b = $("modeBtn");
@@ -1295,7 +1322,7 @@ function updateModeBtn() {
 // ------------------------------------------------------------------ sheets
 function openSheet(id) {
   closeSheets(true);
-  if (id === "sheet-clipboard") { chPicked = []; renderClipHist(); }
+  if (id === "sheet-clipboard") { chPicked = []; renderClipHist(); loadClipHist(); }
   $("toast").classList.add("hidden");
   $("scrim").classList.remove("hidden"); $(id).classList.remove("hidden");
 }
@@ -1768,7 +1795,10 @@ $("chPaste").onclick = () => {
   send({ t: "key", k: "v", mods: [info && info.platform === "Darwin" ? "cmd" : "ctrl"] });
   toast(parts.length > 1 ? `Pasted ${parts.length} entries` : "Pasted", 1500); haptic(10);
 };
-$("chClear").onclick = () => { store.set("clipHist", []); chPicked = []; renderClipHist(); };
+$("chClear").onclick = async () => {
+  try { await api("/api/cliphist", { method: "DELETE" }); chItems = []; chPicked = []; renderClipHist(); }
+  catch (e) { toast(e.message); }
+};
 $("clipHistory").onclick = () => { closeSheets(); send({ t: "key", k: "v", mods: ["cmd"] }); };
 $("clipGet").onclick = async () => {
   try { const d = await api("/api/clipboard"); $("clipText").value = d.text; toast(d.text ? "Got the PC's clipboard" : "The PC's clipboard is empty"); }
