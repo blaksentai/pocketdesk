@@ -915,10 +915,17 @@ def _now_ms():
 
 def _clip_hist_merge(entries, src="pd"):
     """Add (text, ts) entries; one per text (the latest time), newest first, 50 at most."""
-    seen = {e["t"]: e for e in CLIP_HIST}
+    # one entry per text: Windows' history keeps \r\n line ends, copies seen here have \n
+    norm = lambda t: t.replace("\r\n", "\n")
+    seen = {}
+    for e in CLIP_HIST:
+        e["t"] = norm(e["t"])
+        if e["t"] not in seen or e["ts"] > seen[e["t"]]["ts"]:
+            seen[e["t"]] = e
     for t, ts in entries:
         if not isinstance(t, str) or not t.strip() or len(t) > CLIP_HIST_ITEM or ts <= _clip_save["cleared"]:
             continue
+        t = norm(t)
         if t in seen:
             if ts > seen[t]["ts"]:
                 seen[t]["ts"], seen[t]["src"] = ts, src
