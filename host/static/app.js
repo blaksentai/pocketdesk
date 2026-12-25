@@ -666,14 +666,35 @@ const deskTyping = (e) => {
   if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return false;
   return !document.querySelector(".sheet:not(.hidden)");
 };
+// The Windows key is held back until we know it's for the PC. This device's own Windows takes
+// combinations like Win+V (its clipboard history) or Win+D before the browser sees the second key;
+// passing the lone Windows key on would open the PC's Start menu, which then takes the paste.
+// So: a key pressed with it sends both; let go with nothing else pressed and this window still
+// focused sends a Windows key press (Start); this window losing focus meanwhile sends nothing.
+let winHeld = null;   // { code, k, used }
+function flushWin() {
+  if (!winHeld || winHeld.used) return;
+  winHeld.used = true; desk.keys.set(winHeld.code, winHeld.k); send({ t: "key", k: winHeld.k, a: "down", mods: [] });
+}
+window.addEventListener("blur", () => { if (winHeld && !winHeld.used) winHeld = null; }, true);
 document.addEventListener("keydown", (e) => {
   if (!deskTyping(e) || e.isComposing) return;
   const k = codeToKey(e.code); if (!k) return;
+  if (e.code === "MetaLeft" || e.code === "MetaRight") {
+    e.preventDefault();
+    if (!e.repeat && !winHeld) winHeld = { code: e.code, k, used: false };
+    return;
+  }
+  flushWin();
   if (S.clipSync && isPasteKey(e)) { if (!e.repeat) startPaste(e, k); return; }   // see "copy and paste"
   e.preventDefault();                               // keep Ctrl+S, F5, Tab… for the PC, not this browser
   desk.keys.set(e.code, k); send({ t: "key", k, a: "down", mods: [] });
 });
 document.addEventListener("keyup", (e) => {
+  if (winHeld && e.code === winHeld.code) {
+    const w = winHeld; winHeld = null;
+    if (!w.used) { if (document.hasFocus()) send({ t: "key", k: w.k, mods: [] }); return; }   // a lone press: Start
+  }
   const k = desk.keys.get(e.code); if (!k) return;
   e.preventDefault(); desk.keys.delete(e.code); send({ t: "key", k, a: "up", mods: [] });
 });
@@ -682,8 +703,38 @@ document.addEventListener("keyup", (e) => {
 // Pasting (Ctrl+V, Shift+Insert): the browser's own paste hands over this device's clipboard
 // (no permission needed); it goes on the PC's clipboard first, then the PC gets Ctrl+V.
 let clipFromPC = null, clipPending = null, pasteWait = null;
+// Recent copies, kept on this device (the last 25): several can be pasted onto the PC at once.
+const CH_MAX = 25, CH_ITEM_MAX = 20000;
+let chPicked = [];      // indexes into the list, in the order they were tapped
+function chList() { return store.get("clipHist", []); }
+function addClipHist(text) {
+  if (typeof text !== "string" || !text.trim() || text.length > CH_ITEM_MAX) return;
+  const list = [text, ...chList().filter((t) => t !== text)].slice(0, CH_MAX);
+  store.set("clipHist", list); chPicked = [];
+  if (!$("sheet-clipboard").classList.contains("hidden")) renderClipHist();
+}
+function renderClipHist() {
+  const list = chList(), box = $("chList");
+  box.textContent = "";
+  $("chEmpty").classList.toggle("hidden", list.length > 0);
+  $("chActions").classList.toggle("hidden", !list.length);
+  $("chSepRow").classList.toggle("hidden", chPicked.length < 2);
+  list.forEach((t, i) => {
+    const b = document.createElement("button");
+    const n = chPicked.indexOf(i);
+    b.className = "ch-item" + (n >= 0 ? " on" : "");
+    const badge = document.createElement("span"); badge.className = "ch-n"; badge.textContent = n >= 0 ? n + 1 : "";
+    const txt = document.createElement("span"); txt.className = "ch-t"; txt.textContent = t.length > 300 ? t.slice(0, 300) + "…" : t;
+    b.append(badge, txt);
+    b.onclick = () => { const j = chPicked.indexOf(i); if (j >= 0) chPicked.splice(j, 1); else chPicked.push(i); renderClipHist(); };
+    box.append(b);
+  });
+  $("chPaste").disabled = !chPicked.length;
+  $("chPaste").textContent = chPicked.length > 1 ? `Paste ${chPicked.length} on the PC` : "Paste on the PC";
+}
 function onPcClip(text) {
   if (typeof text !== "string") return;
+  addClipHist(text);
   clipFromPC = text; clipPending = text; writeLocalClip();
 }
 async function writeLocalClip() {
@@ -718,12 +769,14 @@ function finishPaste(text) {
   if (!pasteWait) return;
   const { k, need, timer } = pasteWait; clearTimeout(timer); pasteWait = null;
   if (text && text !== clipFromPC && text.length <= 512 * 1024) { send({ t: "clip", text }); clipFromPC = text; }
+  if (text) addClipHist(text);
   const held = new Set(desk.keys.values());
   const isHeld = (m) => held.has(m) || held.has(m + "_r");
   if (need.every(isHeld)) { send({ t: "key", k, a: "down", mods: [] }); send({ t: "key", k, a: "up", mods: [] }); }
   else send({ t: "key", k, mods: need });   // let go of Ctrl already: press it along with the key
 }
 function deskReleaseAll() {   // the window lost focus mid-press: don't leave keys or buttons held on the PC
+  if (winHeld && !winHeld.used) winHeld = null;
   for (const k of desk.keys.values()) send({ t: "key", k, a: "up", mods: [] });
   for (const b of desk.buttons) send({ t: "btn", b, a: "up" });
   desk.keys.clear(); desk.buttons.clear();
@@ -1242,6 +1295,7 @@ function updateModeBtn() {
 // ------------------------------------------------------------------ sheets
 function openSheet(id) {
   closeSheets(true);
+  if (id === "sheet-clipboard") { chPicked = []; renderClipHist(); }
   $("toast").classList.add("hidden");
   $("scrim").classList.remove("hidden"); $(id).classList.remove("hidden");
 }
@@ -1704,6 +1758,18 @@ async function handleShared() {
 }
 
 // ------------------------------------------------------------------ clipboard
+$("chPaste").onclick = () => {
+  const list = chList(), parts = chPicked.map((i) => list[i]).filter((t) => t != null);
+  if (!parts.length) return;
+  const text = parts.join($("chSep").checked ? "\n" : "");
+  closeSheets(); chPicked = [];
+  // onto the PC's clipboard, then Ctrl+V (the PC handles messages in order)
+  send({ t: "clip", text }); clipFromPC = text;
+  send({ t: "key", k: "v", mods: [info && info.platform === "Darwin" ? "cmd" : "ctrl"] });
+  toast(parts.length > 1 ? `Pasted ${parts.length} entries` : "Pasted", 1500); haptic(10);
+};
+$("chClear").onclick = () => { store.set("clipHist", []); chPicked = []; renderClipHist(); };
+$("clipHistory").onclick = () => { closeSheets(); send({ t: "key", k: "v", mods: ["cmd"] }); };
 $("clipGet").onclick = async () => {
   try { const d = await api("/api/clipboard"); $("clipText").value = d.text; toast(d.text ? "Got the PC's clipboard" : "The PC's clipboard is empty"); }
   catch (e) { toast(e.message); }

@@ -338,7 +338,17 @@
 <div id="sheet-clipboard" class="sheet hidden">
   <div class="grab"></div>
   <h3>Clipboard</h3>
-  <p class="muted small">Copy and paste already pass between this device and the PC by themselves. This is for sending text by hand.</p>
+  <p class="muted small">Copy and paste pass between this device and the PC by themselves.</p>
+  <p class="sec">Recent copies</p>
+  <p class="muted small" id="chEmpty">Things you copy on either computer show up here. Tap several, then paste them all at once.</p>
+  <div id="chList" class="ch-list"></div>
+  <div class="row2 hidden" id="chActions">
+    <button class="btn primary" id="chPaste">Paste on the PC</button>
+    <button class="btn" id="chClear">Clear list</button>
+  </div>
+  <label class="field row hidden" id="chSepRow"><span>Put each on its own line</span><input id="chSep" type="checkbox" checked></label>
+  <p class="sec">More</p>
+  <button class="btn" id="clipHistory">Open the PC's clipboard history (Win+V)</button>
   <button class="btn" id="clipGet">⬇ Get the PC's clipboard</button>
   <textarea id="clipText" rows="5" placeholder="Text to send to the PC — or tap “Get the PC's clipboard”"></textarea>
   <div class="row2">
