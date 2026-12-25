@@ -797,6 +797,39 @@ async function writeLocalClip() {
   } catch {}   // this page isn't focused yet: tried again on the next touch, click or key
 }
 for (const ev of ["pointerdown", "keydown", "focus"]) window.addEventListener(ev, () => { if (clipPending != null) writeLocalClip(); }, true);
+
+// Copying on this device: once allowed, PocketDesk looks at this device's clipboard while its
+// window is in front and sends anything new to the PC's clipboard (and its Recent copies), so
+// Ctrl+V, right-click Paste and Recent copies all have it, without waiting for a paste.
+let lastLocalClip = null, clipReadState = "unknown";
+async function clipReadPermission() {
+  try { clipReadState = (await navigator.permissions.query({ name: "clipboard-read" })).state; }
+  catch { clipReadState = "unsupported"; }
+  document.querySelectorAll(".clipAllow").forEach((b) => b.classList.toggle("hidden", clipReadState !== "prompt" || !navigator.clipboard || !navigator.clipboard.readText));
+  return clipReadState;
+}
+async function syncLocalClip(force) {
+  if (!S.clipSync || !wsOpen || document.hidden || !document.hasFocus() || clipPending != null) return;
+  if (!force && clipReadState !== "granted") return;
+  let text;
+  try { text = await navigator.clipboard.readText(); } catch { return; }
+  if (typeof text !== "string" || !text || text === lastLocalClip) return;
+  lastLocalClip = text;
+  if (text === clipFromPC || text.length > 512 * 1024) return;   // came from the PC, or too big
+  clipFromPC = text;
+  send({ t: "clip", text });
+  addClipHist(text);
+}
+clipReadPermission().then((st) => { if (st === "granted") syncLocalClip(); });
+window.addEventListener("focus", () => setTimeout(syncLocalClip, 150));
+document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(syncLocalClip, 150); });
+setInterval(syncLocalClip, 1500);
+document.addEventListener("click", async (e) => {
+  if (!e.target.closest(".clipAllow")) return;
+  await syncLocalClip(true);                // asking for it shows the browser's permission prompt
+  if ((await clipReadPermission()) === "granted") toast("Done: what you copy here now goes to the PC by itself", 3500);
+  else if (clipReadState === "denied") toast("Blocked in this browser: allow Clipboard in the site settings (the icon left of the address)", 5000);
+});
 // Cmd+V pastes only on a Mac; on Windows that's the Windows key, and Win+V is clipboard history
 const viewerIsMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const isPasteKey = (e) => (e.code === "KeyV" && (e.ctrlKey || (e.metaKey && viewerIsMac)) && !e.altKey) || (e.code === "Insert" && e.shiftKey && !e.ctrlKey);
@@ -1349,6 +1382,7 @@ function updateModeBtn() {
 function openSheet(id) {
   closeSheets(true);
   if (id === "sheet-cliphist") { chPicked = []; renderClipHist(); loadClipHist(); }
+  if (id === "sheet-cliphist" || id === "sheet-clipboard") clipReadPermission();
   $("toast").classList.add("hidden");
   $("scrim").classList.remove("hidden"); $(id).classList.remove("hidden");
 }

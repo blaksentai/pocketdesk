@@ -341,6 +341,7 @@
   <div class="grab"></div>
   <h3>Clipboard</h3>
   <p class="muted small">Copy and paste pass between this device and the PC by themselves.</p>
+  <button class="btn primary clipAllow hidden">Send what I copy on this device to the PC automatically</button>
   <button class="btn" id="chOpen">Recent copies: paste several at once</button>
   <button class="btn" id="clipHistory">Open the PC's clipboard history (Win+V)</button>
   <button class="btn" id="clipGet">⬇ Get the PC's clipboard</button>
@@ -357,6 +358,7 @@
   <h3>Recent copies</h3>
   <p class="muted small" id="chEmpty">The last 50 things copied on the PC or pasted onto it show up here. Tap several, then paste them all at once.</p>
   <p class="muted small hidden" id="chWinOff">Older copies appear here too once clipboard history is on for the PC: in Windows Settings, System, Clipboard, turn on Clipboard history.</p>
+  <button class="btn primary clipAllow hidden">Include what I copy on this device</button>
   <div id="chList" class="ch-list"></div>
   <div class="row2 hidden" id="chActions">
     <button class="btn primary" id="chPaste">Paste on the PC</button>
