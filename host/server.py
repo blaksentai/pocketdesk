@@ -709,6 +709,7 @@ class Session:
                 ack["err"] = "copy and paste sharing is off for this connection"
             else:
                 text = str(m.get("text", ""))[:media.CLIP_MAX]
+                text = text.replace("\r\n", "\n")   # as get_clipboard gives it, so it isn't sent back
                 self.clip_from_viewer = text
                 clip_hist_add(text)
                 try:

@@ -238,6 +238,7 @@ function connect() {
   ws.onmessage = onMessage;
   ws.onclose = (e) => {
     wsOpen = false;
+    clipConnLost();
     // signed out only when the computer says the sign-in is no longer valid; not when this phone
     // was paused in the background and didn't finish connecting in time (an older computer used
     // the same code for that, with "auth required")
@@ -692,7 +693,11 @@ document.addEventListener("fullscreenchange", () => {
 // passing the lone Windows key on would open the PC's Start menu, which then takes the paste.
 // So: a key pressed with it sends both; let go with nothing else pressed and this window still
 // focused sends a Windows key press (Start); this window losing focus meanwhile sends nothing.
+// This device's Windows takes only the press of the second key; its release still arrives here. A
+// release without a press, with the Windows key held or just let go, means the same: send nothing
+// (its clipboard panel can open without this window losing focus).
 let winHeld = null;   // { code, k, used }
+let winTap = null;    // a lone press let go, waiting to be sent: call it to drop it
 function flushWin() {
   if (!winHeld || winHeld.used) return;
   winHeld.used = true; desk.keys.set(winHeld.code, winHeld.k); send({ t: "key", k: winHeld.k, a: "down", mods: [] });
@@ -712,6 +717,10 @@ document.addEventListener("keydown", (e) => {
   desk.keys.set(e.code, k); send({ t: "key", k, a: "down", mods: [] });
 });
 document.addEventListener("keyup", (e) => {
+  if (e.code !== "MetaLeft" && e.code !== "MetaRight" && !desk.keys.has(e.code)) {
+    if (winHeld && !winHeld.used) winHeld = null;
+    if (winTap) winTap();
+  }
   if (winHeld && e.code === winHeld.code) {
     const w = winHeld; winHeld = null;
     if (!w.used) {
@@ -721,7 +730,9 @@ document.addEventListener("keyup", (e) => {
       let lost = false;
       const onBlur = () => { lost = true; };
       window.addEventListener("blur", onBlur, { once: true });
+      winTap = onBlur;
       setTimeout(() => {
+        if (winTap === onBlur) winTap = null;
         window.removeEventListener("blur", onBlur);
         if (!lost && document.hasFocus() && !document.hidden) send({ t: "key", k: w.k, mods: [] });
       }, 350);
@@ -762,6 +773,12 @@ function clipReport() {
     noreply: "the PC didn't answer (it may need updating, or the connection dropped)" }[clipLast.state];
   el.forEach((e) => e.textContent = `Last sent from this device (${clipLast.how}, ${when}): "${t}". ${res}` + (clipReadNote() ? " " + clipReadNote() : ""));
 }
+// the connection dropped before the PC answered: send that copy again once reconnected
+function clipConnLost() {
+  if (!clipLast || clipLast.state !== "sending") return;
+  clipLast.state = "noreply"; lastLocalClip = null; clipFromPC = null;
+}
+const clipNorm = (t) => t.replace(/\r\n/g, "\n");   // Windows' line ends differ from the PC's answer
 let clipReadErr = null;
 function clipReadNote() { return clipReadErr ? "Reading this device's clipboard failed: " + clipReadErr : ""; }
 // Recent copies: the PC keeps the last 50 things copied on it or pasted onto it (shared by every
@@ -828,11 +845,28 @@ function onPcClip(text) {
   addClipHist(text);
   clipFromPC = text; clipPending = text; writeLocalClip();
 }
+// Text from the PC that arrived while this window was in the background waits in clipPending. If
+// something was copied on this device meanwhile, that copy is the one wanted: keep it and send it
+// to the PC, rather than writing the PC's older text over it (which stays in Recent copies).
+async function newerLocalClip() {
+  if (clipReadState !== "granted" || lastLocalClip == null) return false;
+  try {
+    const t = await navigator.clipboard.readText();
+    return !!t && clipNorm(t) !== clipNorm(lastLocalClip);
+  } catch { return false; }
+}
 async function writeLocalClip() {
   const text = clipPending;
   if (text == null || !navigator.clipboard || !navigator.clipboard.writeText) return;
   try {
+    if (await newerLocalClip()) {
+      if (clipPending === text) clipPending = null;
+      syncLocalClip();
+      return;
+    }
+    if (clipPending !== text) return;      // another call handled it while this one was reading
     await navigator.clipboard.writeText(text);
+    lastLocalClip = text;
     if (clipPending === text) clipPending = null;
     if (!store.get("clipHint", false)) { store.set("clipHint", true); toast("Copied on your PC, so it's on this device's clipboard too. Paste works both ways.", 4500); }
   } catch {}   // this page isn't focused yet: tried again on the next touch, click or key
@@ -868,9 +902,10 @@ async function syncLocalClip(force) {
   try { text = await navigator.clipboard.readText(); }
   catch (e) { const was = clipReadErr; clipReadErr = (e && (e.message || e.name)) || "unknown"; if (was !== clipReadErr) clipReport(); return; }
   if (clipReadErr) { clipReadErr = null; clipReport(); }
-  if (typeof text !== "string" || !text || text === lastLocalClip) return;
+  if (typeof text !== "string" || !text || clipPending != null) return;
+  if (lastLocalClip != null && clipNorm(text) === clipNorm(lastLocalClip)) return;
   lastLocalClip = text;
-  if (text === clipFromPC || text.length > 512 * 1024) return;   // came from the PC, or too big
+  if ((clipFromPC != null && clipNorm(text) === clipNorm(clipFromPC)) || text.length > 512 * 1024) return;   // came from the PC, or too big
   sendClip(text, "copied");
   addClipHist(text);
 }
