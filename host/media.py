@@ -223,15 +223,16 @@ $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
   $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
 function Await($op, [Type]$t) { $task = $asTask.MakeGenericMethod($t).Invoke($null, @($op)); $null = $task.Wait(-1); $task.Result }
 $r = Await ([Windows.ApplicationModel.DataTransfer.Clipboard]::GetHistoryItemsAsync()) ([Windows.ApplicationModel.DataTransfer.ClipboardHistoryItemsResult])
-$items = @()
+$items = @(); $other = 0; $failed = 0; $total = 0
 if ($r.Status -eq 'Success') {
   foreach ($i in $r.Items) {
+    $total++
     if ($i.Content.Contains('Text')) {
-      try { $items += @{ t = [string](Await ($i.Content.GetTextAsync()) ([string])); ts = $i.Timestamp.ToUnixTimeMilliseconds() } } catch {}
-    }
+      try { $items += @{ t = [string](Await ($i.Content.GetTextAsync()) ([string])); ts = $i.Timestamp.ToUnixTimeMilliseconds() } } catch { $failed++ }
+    } else { $other++ }
   }
 }
-ConvertTo-Json -Compress -Depth 5 -InputObject @{ status = [string]$r.Status; items = @($items) }
+ConvertTo-Json -Compress -Depth 5 -InputObject @{ status = [string]$r.Status; items = @($items); other = $other; failed = $failed; total = $total }
 """
 
 
@@ -262,6 +263,7 @@ def clipboard_history():
     items = d.get("items") or []
     if isinstance(items, dict):     # PowerShell turns a one-item list into the item
         items = [items]
+    clipboard_history.last = {k: d.get(k) for k in ("other", "failed", "total")}
     return d.get("status", "?"), [(i["t"], int(i.get("ts") or 0)) for i in items
                                   if isinstance(i, dict) and isinstance(i.get("t"), str)]
 

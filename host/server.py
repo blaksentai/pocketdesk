@@ -904,16 +904,17 @@ def _now_ms():
     return int(time.time() * 1000)
 
 
-def _clip_hist_merge(entries):
+def _clip_hist_merge(entries, src="pd"):
     """Add (text, ts) entries; one per text (the latest time), newest first, 50 at most."""
     seen = {e["t"]: e for e in CLIP_HIST}
     for t, ts in entries:
         if not isinstance(t, str) or not t.strip() or len(t) > CLIP_HIST_ITEM or ts <= _clip_save["cleared"]:
             continue
         if t in seen:
-            seen[t]["ts"] = max(seen[t]["ts"], ts)
+            if ts > seen[t]["ts"]:
+                seen[t]["ts"], seen[t]["src"] = ts, src
         else:
-            seen[t] = {"t": t, "ts": ts}
+            seen[t] = {"t": t, "ts": ts, "src": src}
     CLIP_HIST[:] = sorted(seen.values(), key=lambda e: -e["ts"])[:CLIP_HIST_MAX]
 
 
@@ -925,7 +926,9 @@ def _clip_hist_load():
         if isinstance(d, list):     # the first version kept plain texts
             d = {"items": [{"t": t, "ts": 0} for t in d if isinstance(t, str)]}
         _clip_save["cleared"] = int(d.get("cleared") or 0)
-        _clip_hist_merge([(e.get("t"), int(e.get("ts") or 0)) for e in d.get("items", []) if isinstance(e, dict)])
+        for e in d.get("items", []):
+            if isinstance(e, dict):
+                _clip_hist_merge([(e.get("t"), int(e.get("ts") or 0))], e.get("src", "pd"))
     except FileNotFoundError:
         pass
     except Exception as e:
@@ -983,8 +986,11 @@ async def clip_hist_import():
         log.info("Windows' clipboard history: %s", status)
         _hist_import["off"] = status == "unsupported"
         return
+    _hist_import["read"], _hist_import["read_at"] = len(items), _now_ms()
+    _hist_import.update(getattr(media.clipboard_history, "last", {}) or {})
+    _hist_import["newest"] = max((ts for _, ts in items), default=0)
     before = [dict(e) for e in CLIP_HIST]
-    _clip_hist_merge(items)
+    _clip_hist_merge(items, "win")
     if CLIP_HIST != before:
         clip_hist_save_soon()
     log.debug("read %d entries from Windows' clipboard history", len(items))
@@ -1018,7 +1024,12 @@ async def _clip_hist_loop(app):
 @require_auth
 async def cliphist_get(request):
     await clip_hist_import()        # if it didn't work at start-up (e.g. signed out then), try again
-    return web.json_response({"items": [e["t"] for e in CLIP_HIST], "windows_history": _hist_import["status"]})
+    h = _hist_import
+    return web.json_response({"items": [e["t"] for e in CLIP_HIST],
+                              "info": [{"ts": e["ts"], "src": e.get("src", "pd")} for e in CLIP_HIST],
+                              "now": _now_ms(), "windows_history": h["status"],
+                              "win_read": h.get("read"), "win_read_at": h.get("read_at"), "win_newest": h.get("newest"),
+                              "win_other": (h.get("other") or 0) + (h.get("failed") or 0), "win_total": h.get("total")})
 
 
 @require_auth

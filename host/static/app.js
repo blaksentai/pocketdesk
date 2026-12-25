@@ -725,13 +725,20 @@ document.addEventListener("keyup", (e) => {
 let clipFromPC = null, clipPending = null, pasteWait = null;
 // Recent copies: the PC keeps the last 50 things copied on it or pasted onto it (shared by every
 // device that connects); several can be pasted onto the PC at once.
-let chItems = [], chPicked = [];      // picked: indexes into the list, in the order they were tapped
+let chItems = [], chInfo = [], chNow = 0, chPicked = [];      // picked: indexes into the list, in the order they were tapped
 store.del("clipHist");                 // an earlier version kept the list on this device
 function chList() { return chItems; }
 async function loadClipHist() {
   try {
     const d = await api("/api/cliphist", { timeout: 25000 });
-    chItems = d.items || [];
+    chItems = d.items || []; chInfo = d.info || []; chNow = d.now || Date.now();
+    const ago = (ms) => ms < 90e3 ? "just now" : ms < 90 * 60e3 ? Math.round(ms / 60e3) + " min ago"
+      : ms < 36 * 3600e3 ? Math.round(ms / 3600e3) + " h ago" : Math.round(ms / 86400e3) + " days ago";
+    chInfo.ago = ago;
+    $("chStatus").textContent = d.win_read_at == null ? (d.windows_history ? "" : "Windows' clipboard history: not read yet")
+      : `Windows' clipboard history: ${d.win_read} text entries read ${ago(chNow - d.win_read_at)}` +
+        (d.win_read ? `, the newest copied ${ago(chNow - d.win_newest)}` : "") +
+        (d.win_other ? ` (${d.win_other} more aren't text, e.g. pictures)` : "") + (d.win_total != null ? ` · ${d.win_total} in all` : "");
     const w = d.windows_history;
     $("chWinOff").classList.toggle("hidden", !w || w === "Success" || w === "unsupported");
     $("chWinOff").textContent = w === "ClipboardHistoryDisabled"
@@ -742,7 +749,11 @@ async function loadClipHist() {
 }
 function addClipHist(text) {
   if (typeof text !== "string" || !text.trim() || text.length > 20000) return;
-  chItems = [text, ...chItems.filter((t) => t !== text)].slice(0, 50); chPicked = [];
+  const keep = chItems.map((t, i) => [t, chInfo[i]]).filter(([t]) => t !== text);
+  const ago = chInfo.ago;
+  chItems = [text, ...keep.map((k) => k[0])].slice(0, 50);
+  chInfo = [{ ts: chNow, src: "pd" }, ...keep.map((k) => k[1])].slice(0, 50);
+  chInfo.ago = ago; chPicked = [];
   if (!$("sheet-cliphist").classList.contains("hidden")) renderClipHist();
 }
 function renderClipHist() {
@@ -757,7 +768,14 @@ function renderClipHist() {
     b.className = "ch-item" + (n >= 0 ? " on" : "");
     const badge = document.createElement("span"); badge.className = "ch-n"; badge.textContent = n >= 0 ? n + 1 : "";
     const txt = document.createElement("span"); txt.className = "ch-t"; txt.textContent = t.length > 300 ? t.slice(0, 300) + "…" : t;
-    b.append(badge, txt);
+    const col = document.createElement("span"); col.className = "ch-col"; col.append(txt);
+    const inf = chInfo[i];
+    if (inf && chInfo.ago) {
+      const when = document.createElement("span"); when.className = "ch-when";
+      when.textContent = (inf.ts ? "copied " + chInfo.ago(chNow - inf.ts) : "copied earlier") + (inf.src === "win" ? " · from Windows' history" : "");
+      col.append(when);
+    }
+    b.append(badge, col);
     b.onclick = () => { const j = chPicked.indexOf(i); if (j >= 0) chPicked.splice(j, 1); else chPicked.push(i); renderClipHist(); };
     box.append(b);
   });
