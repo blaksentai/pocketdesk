@@ -431,6 +431,7 @@ async function onMessage(ev) {
   else if (m.t === "error") toast(m.msg);
   else if (m.t === "textfocus") onTextFocus(m.on);
   else if (m.t === "clip") onPcClip(m.text);
+  else if (m.t === "clipack") onClipAck(m);
 }
 
 setInterval(() => {
@@ -735,6 +736,34 @@ document.addEventListener("keyup", (e) => {
 // Pasting (Ctrl+V, Shift+Insert): the browser's own paste hands over this device's clipboard
 // (no permission needed); it goes on the PC's clipboard first, then the PC gets Ctrl+V.
 let clipFromPC = null, clipPending = null, pasteWait = null;
+// every text sent to the PC gets an answer: kept, refused (with why), or none at all
+let clipSeq = 0, clipLast = null;      // clipLast: {text, at, how, state: "sending"|"ok"|"fail"|"noreply", err}
+function sendClip(text, how) {
+  const id = ++clipSeq;
+  clipLast = { id, text, at: Date.now(), how, state: "sending" };
+  send({ t: "clip", text, id });
+  clipFromPC = text;
+  setTimeout(() => { if (clipLast && clipLast.id === id && clipLast.state === "sending") { clipLast.state = "noreply"; clipReport(); } }, 6000);
+  clipReport();
+}
+function onClipAck(m) {
+  if (!clipLast || m.id !== clipLast.id) return;
+  clipLast.state = m.ok ? "ok" : "fail"; clipLast.err = m.err;
+  clipReport();
+  if (!m.ok) toast("The PC couldn't take what you copied: " + (m.err || "unknown reason"), 6000);
+}
+function clipReport() {
+  const el = document.querySelectorAll(".clipLast");
+  if (!clipLast) { el.forEach((e) => e.textContent = clipReadNote()); return; }
+  const t = clipLast.text.length > 40 ? clipLast.text.slice(0, 40) + "…" : clipLast.text;
+  const secs = Math.round((Date.now() - clipLast.at) / 1000);
+  const when = secs < 60 ? secs + " s ago" : Math.round(secs / 60) + " min ago";
+  const res = { sending: "sending…", ok: "the PC has it ✓", fail: "the PC refused it: " + (clipLast.err || "unknown"),
+    noreply: "the PC didn't answer (it may need updating, or the connection dropped)" }[clipLast.state];
+  el.forEach((e) => e.textContent = `Last sent from this device (${clipLast.how}, ${when}): "${t}". ${res}` + (clipReadNote() ? " " + clipReadNote() : ""));
+}
+let clipReadErr = null;
+function clipReadNote() { return clipReadErr ? "Reading this device's clipboard failed: " + clipReadErr : ""; }
 // Recent copies: the PC keeps the last 50 things copied on it or pasted onto it (shared by every
 // device that connects); several can be pasted onto the PC at once.
 let chItems = [], chInfo = [], chNow = 0, chPicked = [];      // picked: indexes into the list, in the order they were tapped
@@ -836,12 +865,13 @@ async function syncLocalClip(force) {
   if (!S.clipSync || !wsOpen || document.hidden || !document.hasFocus() || clipPending != null) return;
   if (!force && clipReadState !== "granted") return;
   let text;
-  try { text = await navigator.clipboard.readText(); } catch { return; }
+  try { text = await navigator.clipboard.readText(); }
+  catch (e) { const was = clipReadErr; clipReadErr = (e && (e.message || e.name)) || "unknown"; if (was !== clipReadErr) clipReport(); return; }
+  if (clipReadErr) { clipReadErr = null; clipReport(); }
   if (typeof text !== "string" || !text || text === lastLocalClip) return;
   lastLocalClip = text;
   if (text === clipFromPC || text.length > 512 * 1024) return;   // came from the PC, or too big
-  clipFromPC = text;
-  send({ t: "clip", text });
+  sendClip(text, "copied");
   addClipHist(text);
 }
 clipReadPermission().then((st) => { if (st === "granted") syncLocalClip(); });
@@ -884,7 +914,7 @@ document.addEventListener("paste", (e) => {
 function finishPaste(text) {
   if (!pasteWait) return;
   const { k, need, timer } = pasteWait; clearTimeout(timer); pasteWait = null;
-  if (text && text !== clipFromPC && text.length <= 512 * 1024) { send({ t: "clip", text }); clipFromPC = text; }
+  if (text && text.length <= 512 * 1024) sendClip(text, "pasted");
   if (text) addClipHist(text);
   const held = new Set(desk.keys.values());
   const isHeld = (m) => held.has(m) || held.has(m + "_r");
@@ -1413,7 +1443,7 @@ function updateModeBtn() {
 function openSheet(id) {
   closeSheets(true);
   if (id === "sheet-cliphist") { chPicked = []; renderClipHist(); loadClipHist(); }
-  if (id === "sheet-cliphist" || id === "sheet-clipboard") clipReadPermission();
+  if (id === "sheet-cliphist" || id === "sheet-clipboard") { clipReadPermission(); clipReport(); }
   $("toast").classList.add("hidden");
   $("scrim").classList.remove("hidden"); $(id).classList.remove("hidden");
 }
@@ -1883,7 +1913,7 @@ $("chPaste").onclick = () => {
   const text = parts.join($("chSep").checked ? "\n" : "");
   closeSheets(); chPicked = [];
   // onto the PC's clipboard, then Ctrl+V (the PC handles messages in order)
-  send({ t: "clip", text }); clipFromPC = text;
+  sendClip(text, "Recent copies");
   send({ t: "key", k: "v", mods: [info && info.platform === "Darwin" ? "cmd" : "ctrl"] });
   toast(parts.length > 1 ? `Pasted ${parts.length} entries` : "Pasted", 1500); haptic(10);
 };

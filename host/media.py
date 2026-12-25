@@ -271,12 +271,27 @@ def clipboard_history():
 def set_clipboard(text):
     data = text.encode("utf-8")
     if SYSTEM == "Windows":
+        want = text.replace("\r\n", "\n")
+        def kept():
+            try:
+                return _win_get_clipboard().replace("\r\n", "\n") == want
+            except Exception:
+                return False
+        first = None
         try:
-            return _win_set_clipboard(text)
-        except Exception:
-            pass
-        _run(["powershell", "-NoProfile", "-Command",
-              "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"], data)
+            _win_set_clipboard(text)
+            if kept():
+                return
+            first = "the clipboard didn't keep the text"
+        except Exception as e:
+            first = str(e) or type(e).__name__
+        try:
+            _run(["powershell", "-NoProfile", "-Command",
+                  "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"], data)
+        except Exception as e:
+            raise OSError(f"{first}; PowerShell: {str(e)[:150]}")
+        if not kept():
+            raise OSError(f"{first}; PowerShell ran but the clipboard still doesn't hold the text")
         return
     if SYSTEM == "Darwin":
         _run(["pbcopy"], data)

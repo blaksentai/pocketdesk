@@ -703,14 +703,22 @@ class Session:
             self.last_region_check = time.monotonic()
             self.last_hash = None
         elif t == "clip":       # the viewer is about to paste: put its clipboard on this PC first
-            if self.clip_on:
+            # answer every one, so the viewer can say whether it arrived and was kept
+            ack = {"t": "clipack", "id": m.get("id"), "ok": False}
+            if not self.clip_on:
+                ack["err"] = "copy and paste sharing is off for this connection"
+            else:
                 text = str(m.get("text", ""))[:media.CLIP_MAX]
                 self.clip_from_viewer = text
                 clip_hist_add(text)
                 try:
                     await asyncio.to_thread(media.set_clipboard, text)
+                    ack["ok"] = True
                 except Exception as e:
-                    log.info("couldn't put the viewer's clipboard on this PC: %s", e)
+                    ack["err"] = str(e)[:300] or type(e).__name__
+                    log.warning("couldn't put the viewer's clipboard on this PC: %s", e)
+            if m.get("id") is not None:
+                await self.ws.send_json(ack)
         elif self.view is None:
             return
         elif t == "touch":
