@@ -214,6 +214,42 @@ def get_clipboard():
     raise OSError("No clipboard tool found (install xclip)")
 
 
+_HISTORY_PS = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.ApplicationModel.DataTransfer.Clipboard, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($op, [Type]$t) { $task = $asTask.MakeGenericMethod($t).Invoke($null, @($op)); $null = $task.Wait(-1); $task.Result }
+$r = Await ([Windows.ApplicationModel.DataTransfer.Clipboard]::GetHistoryItemsAsync()) ([Windows.ApplicationModel.DataTransfer.ClipboardHistoryItemsResult])
+$items = @()
+if ($r.Status -eq 'Success') {
+  foreach ($i in $r.Items) {
+    if ($i.Content.Contains('Text')) { $items += [string](Await ($i.Content.GetTextAsync()) ([string])) }
+  }
+}
+ConvertTo-Json -Compress -InputObject @{ status = [string]$r.Status; items = @($items) }
+"""
+
+
+def clipboard_history():
+    """Windows' own clipboard history (what Win+V shows), newest first: (status, [text, ...]).
+    status is "Success", "ClipboardHistoryDisabled" or "AccessDenied"."""
+    if SYSTEM != "Windows":
+        return "unsupported", []
+    import json
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _HISTORY_PS],
+                       capture_output=True, timeout=20, creationflags=NO_WINDOW)
+    if r.returncode != 0:
+        raise OSError((r.stderr or b"").decode(errors="replace").strip()[:300] or "command failed")
+    d = json.loads(r.stdout.decode("utf-8-sig") or "{}")
+    items = d.get("items") or []
+    if isinstance(items, str):      # PowerShell turns a one-item list into the item
+        items = [items]
+    return d.get("status", "?"), [t for t in items if isinstance(t, str)]
+
+
 def set_clipboard(text):
     data = text.encode("utf-8")
     if SYSTEM == "Windows":

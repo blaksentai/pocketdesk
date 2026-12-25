@@ -906,8 +906,36 @@ def clip_hist_add(text):
     del CLIP_HIST[CLIP_HIST_MAX:]
 
 
+_hist_import = {"done": False, "at": 0.0, "status": None}
+
+
+async def clip_hist_import():
+    """Bring in Windows' own clipboard history (Win+V), so the list isn't empty after a restart.
+    Copies seen by PocketDesk stay first; the rest follow in Windows' order."""
+    if _hist_import["done"] or time.monotonic() - _hist_import["at"] < 60:
+        return
+    _hist_import["at"] = time.monotonic()
+    try:
+        status, items = await asyncio.to_thread(media.clipboard_history)
+    except Exception as e:
+        log.info("couldn't read Windows' clipboard history: %s", e)
+        return
+    _hist_import["status"] = status
+    if status != "Success":
+        log.info("Windows' clipboard history: %s", status)
+        _hist_import["done"] = status == "unsupported"
+        return
+    _hist_import["done"] = True
+    for t in items:
+        if isinstance(t, str) and t.strip() and len(t) <= CLIP_HIST_ITEM and t not in CLIP_HIST:
+            CLIP_HIST.append(t)
+    del CLIP_HIST[CLIP_HIST_MAX:]
+    log.info("brought in %d entries from Windows' clipboard history", len(items))
+
+
 async def _clip_hist_loop(app):
     async def loop():
+        await clip_hist_import()
         win = platform.system() == "Windows"
         if not win and not media.clipboard_supported():
             return
@@ -930,7 +958,8 @@ async def _clip_hist_loop(app):
 
 @require_auth
 async def cliphist_get(request):
-    return web.json_response({"items": CLIP_HIST})
+    await clip_hist_import()        # if it didn't work at start-up (e.g. signed out then), try again
+    return web.json_response({"items": CLIP_HIST, "windows_history": _hist_import["status"]})
 
 
 @require_auth

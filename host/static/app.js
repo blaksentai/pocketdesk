@@ -729,7 +729,11 @@ let chItems = [], chPicked = [];      // picked: indexes into the list, in the o
 store.del("clipHist");                 // an earlier version kept the list on this device
 function chList() { return chItems; }
 async function loadClipHist() {
-  try { chItems = (await api("/api/cliphist", { timeout: 6000 })).items || []; } catch {}
+  try {
+    const d = await api("/api/cliphist", { timeout: 25000 });
+    chItems = d.items || [];
+    $("chWinOff").classList.toggle("hidden", d.windows_history !== "ClipboardHistoryDisabled");
+  } catch {}
   chPicked = []; renderClipHist();
 }
 function addClipHist(text) {
