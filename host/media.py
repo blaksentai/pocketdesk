@@ -226,15 +226,17 @@ $r = Await ([Windows.ApplicationModel.DataTransfer.Clipboard]::GetHistoryItemsAs
 $items = @()
 if ($r.Status -eq 'Success') {
   foreach ($i in $r.Items) {
-    if ($i.Content.Contains('Text')) { $items += [string](Await ($i.Content.GetTextAsync()) ([string])) }
+    if ($i.Content.Contains('Text')) {
+      try { $items += @{ t = [string](Await ($i.Content.GetTextAsync()) ([string])); ts = $i.Timestamp.ToUnixTimeMilliseconds() } } catch {}
+    }
   }
 }
-ConvertTo-Json -Compress -InputObject @{ status = [string]$r.Status; items = @($items) }
+ConvertTo-Json -Compress -Depth 5 -InputObject @{ status = [string]$r.Status; items = @($items) }
 """
 
 
 def clipboard_history():
-    """Windows' own clipboard history (what Win+V shows), newest first: (status, [text, ...]).
+    """Windows' own clipboard history (what Win+V shows): (status, [(text, unix ms copied), ...]).
     status is "Success", "ClipboardHistoryDisabled" or "AccessDenied"."""
     if SYSTEM != "Windows":
         return "unsupported", []
@@ -258,9 +260,10 @@ def clipboard_history():
         raise OSError(text.strip()[:300] or "no answer")
     d = json.loads(line)
     items = d.get("items") or []
-    if isinstance(items, str):      # PowerShell turns a one-item list into the item
+    if isinstance(items, dict):     # PowerShell turns a one-item list into the item
         items = [items]
-    return d.get("status", "?"), [t for t in items if isinstance(t, str)]
+    return d.get("status", "?"), [(i["t"], int(i.get("ts") or 0)) for i in items
+                                  if isinstance(i, dict) and isinstance(i.get("t"), str)]
 
 
 def set_clipboard(text):

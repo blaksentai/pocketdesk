@@ -896,16 +896,36 @@ def _apply_awake():
 # a restart or update doesn't empty it; it never leaves this computer except to a signed-in viewer.
 CLIP_HIST_MAX, CLIP_HIST_ITEM = 50, 20000
 CLIP_HIST_FILE = os.path.join(HERE, "clip_history.dat")
-CLIP_HIST = []
-_clip_save = {"pending": False}
+CLIP_HIST = []          # [{"t": text, "ts": unix ms copied}], newest first
+_clip_save = {"pending": False, "cleared": 0}
+
+
+def _now_ms():
+    return int(time.time() * 1000)
+
+
+def _clip_hist_merge(entries):
+    """Add (text, ts) entries; one per text (the latest time), newest first, 50 at most."""
+    seen = {e["t"]: e for e in CLIP_HIST}
+    for t, ts in entries:
+        if not isinstance(t, str) or not t.strip() or len(t) > CLIP_HIST_ITEM or ts <= _clip_save["cleared"]:
+            continue
+        if t in seen:
+            seen[t]["ts"] = max(seen[t]["ts"], ts)
+        else:
+            seen[t] = {"t": t, "ts": ts}
+    CLIP_HIST[:] = sorted(seen.values(), key=lambda e: -e["ts"])[:CLIP_HIST_MAX]
 
 
 def _clip_hist_load():
     try:
         import vault
         with open(CLIP_HIST_FILE, encoding="ascii") as f:
-            items = json.loads(vault.unseal(f.read().strip()).decode("utf-8"))
-        CLIP_HIST[:] = [t for t in items if isinstance(t, str)][:CLIP_HIST_MAX]
+            d = json.loads(vault.unseal(f.read().strip()).decode("utf-8"))
+        if isinstance(d, list):     # the first version kept plain texts
+            d = {"items": [{"t": t, "ts": 0} for t in d if isinstance(t, str)]}
+        _clip_save["cleared"] = int(d.get("cleared") or 0)
+        _clip_hist_merge([(e.get("t"), int(e.get("ts") or 0)) for e in d.get("items", []) if isinstance(e, dict)])
     except FileNotFoundError:
         pass
     except Exception as e:
@@ -914,13 +934,9 @@ def _clip_hist_load():
 
 def _clip_hist_write(items):
     import vault
-    if not items:
-        if os.path.exists(CLIP_HIST_FILE):
-            os.remove(CLIP_HIST_FILE)
-        return
     tmp = CLIP_HIST_FILE + ".tmp"
     with open(tmp, "w", encoding="ascii") as f:
-        f.write(vault.seal(json.dumps(items).encode("utf-8")))
+        f.write(vault.seal(json.dumps({"items": items, "cleared": _clip_save["cleared"]}).encode("utf-8")))
     os.replace(tmp, CLIP_HIST_FILE)
 
 
@@ -934,7 +950,7 @@ def clip_hist_save_soon():
         await asyncio.sleep(3)
         _clip_save["pending"] = False
         try:
-            await asyncio.to_thread(_clip_hist_write, list(CLIP_HIST))
+            await asyncio.to_thread(_clip_hist_write, [dict(e) for e in CLIP_HIST])
         except Exception as e:
             log.info("couldn't save the recent copies: %s", e)
     asyncio.get_running_loop().create_task(later())
@@ -943,20 +959,17 @@ def clip_hist_save_soon():
 def clip_hist_add(text):
     if not isinstance(text, str) or not text.strip() or len(text) > CLIP_HIST_ITEM:
         return
-    if text in CLIP_HIST:
-        CLIP_HIST.remove(text)
-    CLIP_HIST.insert(0, text)
-    del CLIP_HIST[CLIP_HIST_MAX:]
+    _clip_hist_merge([(text, _now_ms())])
     clip_hist_save_soon()
 
 
-_hist_import = {"done": False, "at": 0.0, "status": None}
+_hist_import = {"off": False, "at": -1e9, "status": None}
 
 
 async def clip_hist_import():
     """Bring in Windows' own clipboard history (Win+V), so the list isn't empty after a restart.
     Copies seen by PocketDesk stay first; the rest follow in Windows' order."""
-    if _hist_import["done"] or time.monotonic() - _hist_import["at"] < 60:
+    if _hist_import["off"] or time.monotonic() - _hist_import["at"] < 15:
         return
     _hist_import["at"] = time.monotonic()
     try:
@@ -968,15 +981,13 @@ async def clip_hist_import():
     _hist_import["status"] = status
     if status != "Success":
         log.info("Windows' clipboard history: %s", status)
-        _hist_import["done"] = status == "unsupported"
+        _hist_import["off"] = status == "unsupported"
         return
-    _hist_import["done"] = True
-    for t in items:
-        if isinstance(t, str) and t.strip() and len(t) <= CLIP_HIST_ITEM and t not in CLIP_HIST:
-            CLIP_HIST.append(t)
-    del CLIP_HIST[CLIP_HIST_MAX:]
-    clip_hist_save_soon()
-    log.info("brought in %d entries from Windows' clipboard history", len(items))
+    before = [dict(e) for e in CLIP_HIST]
+    _clip_hist_merge(items)
+    if CLIP_HIST != before:
+        clip_hist_save_soon()
+    log.debug("read %d entries from Windows' clipboard history", len(items))
 
 
 async def _clip_hist_loop(app):
@@ -999,7 +1010,7 @@ async def _clip_hist_loop(app):
                 text = await asyncio.to_thread(media.get_clipboard)
             except Exception:
                 continue
-            if text and (not CLIP_HIST or CLIP_HIST[0] != text):
+            if text and (not CLIP_HIST or CLIP_HIST[0]["t"] != text):
                 clip_hist_add(text)
     app["clip_hist_loop"] = asyncio.create_task(loop())
 
@@ -1007,12 +1018,13 @@ async def _clip_hist_loop(app):
 @require_auth
 async def cliphist_get(request):
     await clip_hist_import()        # if it didn't work at start-up (e.g. signed out then), try again
-    return web.json_response({"items": CLIP_HIST, "windows_history": _hist_import["status"]})
+    return web.json_response({"items": [e["t"] for e in CLIP_HIST], "windows_history": _hist_import["status"]})
 
 
 @require_auth
 async def cliphist_clear(request):
     CLIP_HIST.clear()
+    _clip_save["cleared"] = _now_ms()   # what Windows' own history still holds stays out
     clip_hist_save_soon()
     return web.json_response({"ok": True})
 
