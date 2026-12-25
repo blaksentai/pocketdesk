@@ -713,7 +713,19 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("keyup", (e) => {
   if (winHeld && e.code === winHeld.code) {
     const w = winHeld; winHeld = null;
-    if (!w.used) { if (document.hasFocus()) send({ t: "key", k: w.k, mods: [] }); return; }   // a lone press: Start
+    if (!w.used) {
+      // a lone press opens Start on the PC, but this device's Windows may have taken a combination
+      // (Win+V opens its clipboard panel as the key is let go): wait a moment, and send nothing if
+      // this window lost focus meanwhile
+      let lost = false;
+      const onBlur = () => { lost = true; };
+      window.addEventListener("blur", onBlur, { once: true });
+      setTimeout(() => {
+        window.removeEventListener("blur", onBlur);
+        if (!lost && document.hasFocus() && !document.hidden) send({ t: "key", k: w.k, mods: [] });
+      }, 350);
+      return;
+    }
   }
   const k = desk.keys.get(e.code); if (!k) return;
   e.preventDefault(); desk.keys.delete(e.code); send({ t: "key", k, a: "up", mods: [] });
