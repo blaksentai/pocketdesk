@@ -782,7 +782,7 @@ function clipConnLost() {
 }
 const clipNorm = (t) => t.replace(/\r\n/g, "\n");   // Windows' line ends differ from the PC's answer
 let clipReadErr = null;
-function clipReadNote() { return clipReadErr ? "Reading this device's clipboard failed: " + clipReadErr : ""; }
+function clipReadNote() { return clipReadErr && clipReadState === "granted" ? "Reading this device's clipboard failed: " + clipReadErr : ""; }
 // Recent copies: the PC keeps the last 50 things copied on it or pasted onto it (shared by every
 // device that connects); several can be pasted onto the PC at once.
 let chItems = [], chInfo = [], chNow = 0, chPicked = [];      // picked: indexes into the list, in the order they were tapped
@@ -807,6 +807,44 @@ async function loadClipHist() {
   } catch {}
   chPicked = []; renderClipHist();
 }
+// Copy helper: a small background program for a Windows laptop PocketDesk is used from, which
+// sends everything copied there to Recent copies, even with PocketDesk closed (see copyhelper.py)
+const viewerIsWindows = /Win/.test(navigator.platform || navigator.userAgent) && !/Android|iPhone|iPad/.test(navigator.userAgent);
+async function loadHelper() {
+  let d;
+  try { d = await api("/api/helper", { timeout: 15000 }); } catch { return; }
+  const hs = d.helpers || [];
+  $("chHelper").classList.toggle("hidden", !viewerIsWindows && !hs.length);
+  $("chHelperGet").classList.toggle("hidden", !viewerIsWindows);
+  $("chHelperGet").textContent = hs.length ? "Set up the copy helper again" : "Get the copy helper for this laptop";
+  $("chHelperRemove").classList.toggle("hidden", !hs.length);
+  const seen = hs.filter((h) => h.last).sort((a, b) => b.last - a.last)[0];
+  const ago = (s) => s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : Math.round(s / 3600) + " h ago";
+  $("chHelperState").textContent = !hs.length
+    ? "Copy helper: not set up. With it, everything you copy on this laptop shows up here, even while PocketDesk is closed, not just the latest copy."
+    : seen ? `Copy helper: on. Last heard from ${ago(d.now - seen.last)}` + (seen.count ? `, ${seen.count} cop${seen.count === 1 ? "y" : "ies"} received since the PC started.` : ".")
+    : "Copy helper: set up, but not heard from since the PC started. On the laptop, open the downloaded file once (or sign out and in).";
+}
+$("chHelperGet").onclick = async () => {
+  const b = $("chHelperGet"); b.disabled = true;
+  try {
+    const r = await fetch("/api/helper/installer", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ url: location.origin, name: "laptop set up " + new Date().toLocaleDateString() }) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    const blob = await r.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = "PocketDesk copy helper.cmd";
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    toast("Downloaded. Open \"PocketDesk copy helper.cmd\" from Downloads to set it up (if Windows asks, choose Keep, then Run).", 9000);
+    setTimeout(loadHelper, 1500);
+  } catch (e) { toast("Couldn't get the helper: " + e.message, 5000); }
+  b.disabled = false;
+};
+$("chHelperRemove").onclick = async () => {
+  if (!confirm("Stop every copy helper? Copies from those laptops stop arriving here until the helper is set up again.")) return;
+  try { await api("/api/helper", { method: "DELETE" }); toast("Copy helpers stopped. To remove one from a laptop: Start menu, Remove PocketDesk copy helper.", 6000); } catch (e) { toast(e.message); }
+  loadHelper();
+};
 function addClipHist(text) {
   if (typeof text !== "string" || !text.trim() || text.length > 20000) return;
   const keep = chItems.map((t, i) => [t, chInfo[i]]).filter(([t]) => t !== text);
@@ -832,7 +870,7 @@ function renderClipHist() {
     const inf = chInfo[i];
     if (inf && chInfo.ago) {
       const when = document.createElement("span"); when.className = "ch-when";
-      when.textContent = (inf.ts ? "copied " + chInfo.ago(chNow - inf.ts) : "copied earlier") + (inf.src === "win" ? " · from Windows' history" : "");
+      when.textContent = (inf.ts ? "copied " + chInfo.ago(chNow - inf.ts) : "copied earlier") + (inf.src === "win" ? " · from Windows' history" : inf.src === "dev" ? " · from the copy helper" : "");
       col.append(when);
     }
     b.append(badge, col);
@@ -1504,7 +1542,7 @@ function updateModeBtn() {
 // ------------------------------------------------------------------ sheets
 function openSheet(id) {
   closeSheets(true);
-  if (id === "sheet-cliphist") { chPicked = []; renderClipHist(); loadClipHist(); }
+  if (id === "sheet-cliphist") { chPicked = []; renderClipHist(); loadClipHist(); loadHelper(); }
   if (id === "sheet-cliphist" || id === "sheet-clipboard") { clipReadPermission(); clipReport(); }
   $("toast").classList.add("hidden");
   $("scrim").classList.remove("hidden"); $(id).classList.remove("hidden");

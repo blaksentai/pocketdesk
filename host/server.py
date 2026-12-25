@@ -975,10 +975,13 @@ def clip_hist_save_soon():
     asyncio.get_running_loop().create_task(later())
 
 
-def clip_hist_add(text):
+def clip_hist_add(text, src="pd", ts=None):
     if not isinstance(text, str) or not text.strip() or len(text) > CLIP_HIST_ITEM:
         return
-    _clip_hist_merge([(text, _now_ms())])
+    now = _now_ms()
+    # a time from another computer (the copy helper may send a few late): within the last week, not ahead
+    ts = int(ts) if isinstance(ts, (int, float)) and now - 7 * 86400e3 < ts <= now else now
+    _clip_hist_merge([(text, ts)], src)
     clip_hist_save_soon()
 
 
@@ -1103,6 +1106,8 @@ def make_app():
     app.on_startup.append(_keep_awake_loop)
     app.on_startup.append(_clip_hist_loop)
     app.router.add_get("/api/cliphist", cliphist_get)
+    import copyhelper
+    copyhelper.setup(app, CFG, require_auth, limiter, client_ip, clip_hist_add, log)
     app.router.add_delete("/api/cliphist", cliphist_clear)
     app.router.add_get("/", index_page)
     app.router.add_get("/sw.js", static_file("sw.js", "application/javascript"))
