@@ -718,8 +718,10 @@ document.addEventListener("keydown", (e) => {
 });
 document.addEventListener("keyup", (e) => {
   if (e.code !== "MetaLeft" && e.code !== "MetaRight" && !desk.keys.has(e.code)) {
+    const took = (winHeld && !winHeld.used) || winTap;
     if (winHeld && !winHeld.used) winHeld = null;
     if (winTap) winTap();
+    if (took && e.code === "KeyV") winPanelOpened();     // this device's clipboard panel is open
   }
   if (winHeld && e.code === winHeld.code) {
     const w = winHeld; winHeld = null;
@@ -929,7 +931,32 @@ document.addEventListener("click", async (e) => {
 // Cmd+V pastes only on a Mac; on Windows that's the Windows key, and Win+V is clipboard history
 const viewerIsMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const isPasteKey = (e) => (e.code === "KeyV" && (e.ctrlKey || (e.metaKey && viewerIsMac)) && !e.altKey) || (e.code === "Insert" && e.shiftKey && !e.ctrlKey);
+// Picking an item in this device's Win+V panel puts it on the clipboard and has Windows press
+// Ctrl+V, which can arrive before this window has focus back and be lost. So after the panel
+// opens: if the clipboard changes and no paste follows within half a second, paste it on the PC.
+let winPanel = null;     // { at, base, changedAt }
+function winPanelOpened() {
+  if (!S.clipSync || clipReadState !== "granted" || lastLocalClip == null) return;
+  winPanel = { at: performance.now(), base: lastLocalClip, changedAt: 0 };
+}
+setInterval(async () => {
+  const w = winPanel;
+  if (!w) return;
+  if (performance.now() - w.at > 30000) { winPanel = null; return; }   // closed without picking
+  if (!wsOpen || document.hidden || !document.hasFocus()) return;
+  let t;
+  try { t = await navigator.clipboard.readText(); } catch { return; }
+  if (winPanel !== w || !t || clipNorm(t) === clipNorm(w.base) || t.length > 512 * 1024) return;
+  if (!w.changedAt) { w.changedAt = performance.now(); return; }
+  if (performance.now() - w.changedAt < 500) return;
+  winPanel = null;
+  lastLocalClip = t;
+  sendClip(t, "Win+V");
+  addClipHist(t);
+  send({ t: "key", k: "v", mods: ["ctrl"] });
+}, 250);
 function startPaste(e, k) {
+  winPanel = null;      // a real paste arrived: nothing to make up for
   if (pasteWait) return;
   // the PC is Windows or Linux: a Mac's Cmd+V means Ctrl+V there
   const need = [(e.ctrlKey || (e.metaKey && info && info.platform !== "Darwin")) && "ctrl", e.shiftKey && "shift",
